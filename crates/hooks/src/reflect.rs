@@ -339,8 +339,32 @@ fn host_command(agent: Agent, prompt: &str) -> (&'static str, Vec<String>) {
         ),
         Agent::Opencode => ("opencode", vec!["run".to_owned(), prompt.to_owned()]),
         Agent::Pi => ("pi", vec!["-p".to_owned(), prompt.to_owned()]),
+        // `codex exec` cannot ask, so MemoryOS's tools are approved for this run only.
+        Agent::Codex => (
+            "codex",
+            vec![
+                "exec".to_owned(),
+                "--skip-git-repo-check".to_owned(),
+                "-c".to_owned(),
+                CODEX_APPROVE.to_owned(),
+                prompt.to_owned(),
+            ],
+        ),
+        // `--settings` applies to this session only and is never saved.
+        Agent::Agy => (
+            "agy",
+            vec![
+                "-p".to_owned(),
+                prompt.to_owned(),
+                "--settings".to_owned(),
+                AGY_ALLOW.to_owned(),
+            ],
+        ),
     }
 }
+
+const CODEX_APPROVE: &str = r#"mcp_servers.memoryos.default_tools_approval_mode="approve""#;
+const AGY_ALLOW: &str = r#"{"permissions":{"allow":["mcp(memoryos/*)"]}}"#;
 
 fn run_host(agent: Agent, prompt: &str) -> Result<(), String> {
     let (program, args) = host_command(agent, prompt);
@@ -962,6 +986,17 @@ mod tests {
             host_command(Agent::Opencode, "PROMPT"),
             ("opencode", vec!["run".to_owned(), "PROMPT".to_owned()])
         );
+        let (program, args) = host_command(Agent::Codex, "PROMPT");
+        assert_eq!(program, "codex");
+        assert_eq!(args.first().map(String::as_str), Some("exec"));
+        assert_eq!(args.last().map(String::as_str), Some("PROMPT"));
+        assert!(args.iter().any(|arg| arg == CODEX_APPROVE));
+        let (program, args) = host_command(Agent::Agy, "PROMPT");
+        assert_eq!(program, "agy");
+        assert_eq!(args[..2], ["-p".to_owned(), "PROMPT".to_owned()]);
+        let settings: serde_json::Value =
+            serde_json::from_str(args.last().expect("settings")).expect("json");
+        assert_eq!(settings["permissions"]["allow"][0], "mcp(memoryos/*)");
     }
 
     // ---- schedule -------------------------------------------------------------------------------

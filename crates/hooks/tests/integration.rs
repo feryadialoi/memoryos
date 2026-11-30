@@ -41,13 +41,14 @@ fn unique(prefix: &str) -> String {
 fn binary() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY.get_or_init(|| {
-        // <target>/debug/deps/<this test>
+        // The test runs from <target>/debug/deps, or, in newer Cargo's build directory layout, from
+        // deeper under <target>/debug/build. Cargo marks the target directory with CACHEDIR.TAG.
         let exe = std::env::current_exe().expect("test path");
-        let profile = exe
-            .parent()
-            .and_then(Path::parent)
-            .expect("profile directory");
-        let target = profile.parent().expect("target directory");
+        let target = exe
+            .ancestors()
+            .find(|dir| dir.join("CACHEDIR.TAG").is_file())
+            .expect("target directory");
+        let profile = target.join("debug");
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
         let output = Command::new(cargo)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
