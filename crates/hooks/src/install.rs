@@ -38,6 +38,97 @@ const CLAUDE_ENTRY: &str = r#"{"type":"stdio","command":"memoryos","args":["mcp"
 const OPENCODE_ENTRY: &str = r#"{"type":"local","command":["memoryos","mcp"],"enabled":true}"#;
 /// `.pi/mcp.json` format, from Pi 1.4.0's `docs/mcp.md`.
 const PI_ENTRY: &str = r#"{"command":"memoryos","args":["mcp"]}"#;
+/// agy's `mcp_config.json` format, from https://antigravity.google/docs/mcp (agy 1.5.18).
+const AGY_ENTRY: &str = r#"{"command":"memoryos","args":["mcp"]}"#;
+
+/// One hook a Claude Code style `hooks.json` runs: the event, the matcher `install` writes, every
+/// matcher an install has written (so uninstall also removes what older installs left), and the
+/// command.
+struct Hook {
+    event: &'static str,
+    matcher: Option<&'static str>,
+    matchers: &'static [&'static str],
+    command: &'static str,
+}
+
+const CLAUDE_HOOKS: [Hook; 5] = [
+    Hook {
+        event: SESSION_START_EVENT,
+        matcher: Some(SESSION_START_MATCHER),
+        matchers: SESSION_START_MATCHERS,
+        command: SESSION_START_COMMAND,
+    },
+    Hook {
+        event: PROMPT_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: PROMPT_COMMAND,
+    },
+    Hook {
+        event: STOP_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: STOP_COMMAND,
+    },
+    Hook {
+        event: SESSION_END_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: SESSION_END_COMMAND,
+    },
+    Hook {
+        event: PRE_COMPACT_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: PRE_COMPACT_COMMAND,
+    },
+];
+
+/// Codex 0.172.0 reads Claude Code's `hooks.json` shape and stdin, with the same five events. No
+/// matcher: its SessionStart sources (startup, resume, clear, compact, fork) all need memories.
+/// `--agent codex` only changes which transcript format capture reads.
+const CODEX_HOOKS: [Hook; 5] = [
+    Hook {
+        event: SESSION_START_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: "memoryos hook session-start --agent codex",
+    },
+    Hook {
+        event: PROMPT_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: "memoryos hook prompt --agent codex",
+    },
+    Hook {
+        event: STOP_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: "memoryos hook stop --agent codex",
+    },
+    Hook {
+        event: SESSION_END_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: "memoryos hook session-end --agent codex",
+    },
+    Hook {
+        event: PRE_COMPACT_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: "memoryos hook pre-compact --agent codex",
+    },
+];
+
+const CODEX_TRUST_NOTE: &str = "Codex runs new hooks only once you trust them: open /hooks in \
+                                Codex and trust the memoryos hooks. Codex reads a project's .codex \
+                                folder only in a trusted project";
+
+/// agy's `hooks.json` holds named groups, each mapping events to a flat list of handlers
+/// (https://antigravity.google/docs/hooks). agy has no prompt, session end or pre-compact event:
+/// PreInvocation, before each model call, stands in for the prompt hook (`--agent agy` runs it once
+/// per user input), and Stop also captures.
+const AGY_GROUP: &str = r#"{"SessionStart":[{"type":"command","command":"memoryos hook session-start --agent agy"}],"PreInvocation":[{"type":"command","command":"memoryos hook prompt --agent agy"}],"Stop":[{"type":"command","command":"memoryos hook stop --agent agy"}]}"#;
 
 /// The default export OpenCode 2.2.5 requires: an id and a setup function. A plain object needs no
 /// import, so nothing has to be installed next to the file. Each handler runs the same
@@ -179,6 +270,8 @@ pub enum Agent {
     ClaudeCode,
     Opencode,
     Pi,
+    Codex,
+    Agy,
 }
 
 pub fn run_install(args: &InstallArgs) -> Result<(), String> {
@@ -255,6 +348,8 @@ fn plan(
         Agent::ClaudeCode => plan_claude(op, global, project, env),
         Agent::Opencode => plan_opencode(op, global, project, env),
         Agent::Pi => plan_pi(op, global, project),
+        Agent::Codex => plan_codex(op, global, project, env),
+        Agent::Agy => plan_agy(op, global, project, env),
     }
 }
 
@@ -338,6 +433,51 @@ fn plan_pi(op: &Op, global: bool, project: &Path) -> Result<Vec<FilePlan>, Strin
         Op::Uninstall => Ok(uninstall_pi_instructions(existing)),
     })?;
     Ok(vec![plan_mcp, plan_agents])
+}
+
+/// `hooks.json` and `config.toml` in `$CODEX_HOME` (default `~/.codex`), or in the project's
+/// `.codex`, which Codex reads only in a trusted project.
+fn plan_codex(
+    op: &Op,
+    global: bool,
+    project: &Path,
+    env: Env<'_>,
+) -> Result<Vec<FilePlan>, String> {
+    let dir = if global {
+        config::codex_home(env)?
+    } else {
+        project.join(".codex")
+    };
+    let mut plan_hooks = plan_file(&dir.join("hooks.json"), |existing| match op {
+        Op::Install => install_hooks(existing, &CODEX_HOOKS),
+        Op::Uninstall => uninstall_hooks(existing, &CODEX_HOOKS),
+    })?;
+    if *op == Op::Install && matches!(plan_hooks.after, After::Write(_)) {
+        plan_hooks.notes.push(CODEX_TRUST_NOTE.to_owned());
+    }
+    let plan_config = plan_file(&dir.join("config.toml"), |existing| match op {
+        Op::Install => install_codex_server(existing),
+        Op::Uninstall => uninstall_codex_server(existing),
+    })?;
+    Ok(vec![plan_hooks, plan_config])
+}
+
+/// `hooks.json` and `mcp_config.json` in `~/.gemini/config`, or in the workspace's `.agents`.
+fn plan_agy(op: &Op, global: bool, project: &Path, env: Env<'_>) -> Result<Vec<FilePlan>, String> {
+    let dir = if global {
+        config::agy_config_dir(env)?
+    } else {
+        project.join(".agents")
+    };
+    let plan_hooks = plan_file(&dir.join("hooks.json"), |existing| match op {
+        Op::Install => install_agy_hooks(existing),
+        Op::Uninstall => uninstall_agy_hooks(existing),
+    })?;
+    let plan_mcp = plan_file(&dir.join("mcp_config.json"), |existing| match op {
+        Op::Install => install_server(existing, "mcpServers", AGY_ENTRY, |_| false),
+        Op::Uninstall => uninstall_server(existing, "mcpServers", is_agy_entry),
+    })?;
+    Ok(vec![plan_hooks, plan_mcp])
 }
 
 fn existing_has_comments(path: &Path) -> bool {
@@ -510,38 +650,18 @@ fn child_at<'a>(
 // ---- Claude Code hooks -------------------------------------------------------------------------
 
 fn install_claude_hooks(existing: Option<&str>) -> Result<Outcome, String> {
+    install_hooks(existing, &CLAUDE_HOOKS)
+}
+
+fn install_hooks(existing: Option<&str>, wanted: &[Hook]) -> Result<Outcome, String> {
     let mut root = load_object(existing)?;
     let mut notes = Vec::new();
     let hooks = object_at(&mut root, "hooks")?;
-    let added_start = add_hook(
-        hooks,
-        SESSION_START_EVENT,
-        Some(SESSION_START_MATCHER),
-        SESSION_START_COMMAND,
-        &mut notes,
-    )?;
-    let added_prompt = add_hook(hooks, PROMPT_EVENT, None, PROMPT_COMMAND, &mut notes)?;
-    let added_stop = add_hook(hooks, STOP_EVENT, None, STOP_COMMAND, &mut notes)?;
-    let added_end = add_hook(
-        hooks,
-        SESSION_END_EVENT,
-        None,
-        SESSION_END_COMMAND,
-        &mut notes,
-    )?;
-    let added_compact = add_hook(
-        hooks,
-        PRE_COMPACT_EVENT,
-        None,
-        PRE_COMPACT_COMMAND,
-        &mut notes,
-    )?;
-    Ok(finish(
-        &root,
-        added_start || added_prompt || added_stop || added_end || added_compact,
-        false,
-        notes,
-    ))
+    let mut added = false;
+    for hook in wanted {
+        added |= add_hook(hooks, hook.event, hook.matcher, hook.command, &mut notes)?;
+    }
+    Ok(finish(&root, added, false, notes))
 }
 
 fn add_hook(
@@ -585,6 +705,10 @@ fn runs(handler: &Doc, command: &str) -> bool {
 }
 
 fn uninstall_claude_hooks(existing: Option<&str>) -> Result<Outcome, String> {
+    uninstall_hooks(existing, &CLAUDE_HOOKS)
+}
+
+fn uninstall_hooks(existing: Option<&str>, installed: &[Hook]) -> Result<Outcome, String> {
     if existing.is_none() {
         return Ok(unchanged());
     }
@@ -595,29 +719,9 @@ fn uninstall_claude_hooks(existing: Option<&str>) -> Result<Outcome, String> {
         return Ok(unchanged());
     };
     if matches!(hooks, Doc::Obj(_)) {
-        changed |= remove_hook(
-            hooks,
-            SESSION_START_EVENT,
-            SESSION_START_MATCHERS,
-            SESSION_START_COMMAND,
-            &mut notes,
-        );
-        changed |= remove_hook(hooks, PROMPT_EVENT, &[], PROMPT_COMMAND, &mut notes);
-        changed |= remove_hook(hooks, STOP_EVENT, &[], STOP_COMMAND, &mut notes);
-        changed |= remove_hook(
-            hooks,
-            SESSION_END_EVENT,
-            &[],
-            SESSION_END_COMMAND,
-            &mut notes,
-        );
-        changed |= remove_hook(
-            hooks,
-            PRE_COMPACT_EVENT,
-            &[],
-            PRE_COMPACT_COMMAND,
-            &mut notes,
-        );
+        for hook in installed {
+            changed |= remove_hook(hooks, hook.event, hook.matchers, hook.command, &mut notes);
+        }
         if changed && hooks.is_empty_container() {
             root.remove_key("hooks");
         }
@@ -727,6 +831,10 @@ fn is_opencode_entry(value: &Value) -> bool {
 
 fn is_pi_entry(value: &Value) -> bool {
     *value == parsed(PI_ENTRY)
+}
+
+fn is_agy_entry(value: &Value) -> bool {
+    *value == parsed(AGY_ENTRY)
 }
 
 /// The URL varied with `MEMORYOS_URL` at install time, so only its form can be checked afterwards.
@@ -889,6 +997,160 @@ fn uninstall_plugin(existing: Option<&str>) -> Outcome {
             notes: vec!["left this file, because install did not write it".to_owned()],
         },
     }
+}
+
+// ---- Codex -------------------------------------------------------------------------------------
+
+/// `[mcp_servers.memoryos]` as https://learn.chatgpt.com/docs/mcp documents it for Codex.
+fn codex_entry() -> toml_edit::Table {
+    let mut table = toml_edit::Table::new();
+    table["command"] = toml_edit::value("memoryos");
+    let mut args = toml_edit::Array::new();
+    args.push("mcp");
+    table["args"] = toml_edit::value(args);
+    table
+}
+
+fn is_codex_entry(item: &toml_edit::Item) -> bool {
+    let Some(table) = item.as_table_like() else {
+        return false;
+    };
+    let args: Option<Vec<&str>> = table
+        .get("args")
+        .and_then(toml_edit::Item::as_array)
+        .map(|args| args.iter().filter_map(toml_edit::Value::as_str).collect());
+    table.len() == 2
+        && table.get("command").and_then(toml_edit::Item::as_str) == Some("memoryos")
+        && args.as_deref() == Some(&["mcp"][..])
+}
+
+fn load_toml(existing: Option<&str>) -> Result<toml_edit::DocumentMut, String> {
+    existing
+        .unwrap_or("")
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("not valid TOML ({})", e.message()))
+}
+
+/// Edits only `[mcp_servers.memoryos]`: comments and the rest of the file stay as they are.
+fn install_codex_server(existing: Option<&str>) -> Result<Outcome, String> {
+    let mut doc = load_toml(existing)?;
+    let servers = doc
+        .entry("mcp_servers")
+        .or_insert_with(|| {
+            let mut table = toml_edit::Table::new();
+            table.set_implicit(true);
+            toml_edit::Item::Table(table)
+        })
+        .as_table_mut()
+        .ok_or("\"mcp_servers\" is not a table")?;
+    let note = match servers.get(SERVER_NAME) {
+        None => {
+            servers.insert(SERVER_NAME, toml_edit::Item::Table(codex_entry()));
+            let notes = vec![format!("added MCP server {SERVER_NAME}")];
+            return Ok(Outcome {
+                after: After::Write(doc.to_string()),
+                notes,
+            });
+        }
+        Some(current) if is_codex_entry(current) => {
+            format!("MCP server {SERVER_NAME} already present")
+        }
+        Some(_) => format!(
+            "left MCP server {SERVER_NAME} as it is, because it differs from what install would \
+             add. Uninstall or remove it to replace it"
+        ),
+    };
+    Ok(Outcome {
+        after: After::Unchanged,
+        notes: vec![note],
+    })
+}
+
+fn uninstall_codex_server(existing: Option<&str>) -> Result<Outcome, String> {
+    if existing.is_none() {
+        return Ok(unchanged());
+    }
+    let mut doc = load_toml(existing)?;
+    let Some(servers) = doc
+        .get_mut("mcp_servers")
+        .and_then(toml_edit::Item::as_table_like_mut)
+    else {
+        return Ok(unchanged());
+    };
+    match servers.get(SERVER_NAME) {
+        None => return Ok(unchanged()),
+        Some(current) if !is_codex_entry(current) => {
+            let note = format!("left MCP server {SERVER_NAME}, because install did not write it");
+            return Ok(Outcome {
+                after: After::Unchanged,
+                notes: vec![note],
+            });
+        }
+        Some(_) => {}
+    }
+    servers.remove(SERVER_NAME);
+    if servers.is_empty() {
+        doc.remove("mcp_servers");
+    }
+    let text = doc.to_string();
+    let after = if text.trim().is_empty() {
+        After::Remove
+    } else {
+        After::Write(text)
+    };
+    Ok(Outcome {
+        after,
+        notes: vec![format!("removed MCP server {SERVER_NAME}")],
+    })
+}
+
+// ---- agy ---------------------------------------------------------------------------------------
+
+fn install_agy_hooks(existing: Option<&str>) -> Result<Outcome, String> {
+    let mut root = load_object(existing)?;
+    let wanted = Doc::parse(AGY_GROUP).map_err(|e| e.to_string())?;
+    let note = match root.get(SERVER_NAME) {
+        None => {
+            root.push_entry(SERVER_NAME, wanted);
+            return Ok(finish(
+                &root,
+                true,
+                false,
+                vec![format!("added the {SERVER_NAME} hook group")],
+            ));
+        }
+        Some(current) if current.to_value() == wanted.to_value() => {
+            format!("{SERVER_NAME} hook group already present")
+        }
+        Some(_) => format!(
+            "left the {SERVER_NAME} hook group as it is, because it differs from what install \
+             would add. Uninstall or remove it to replace it"
+        ),
+    };
+    Ok(Outcome {
+        after: After::Unchanged,
+        notes: vec![note],
+    })
+}
+
+fn uninstall_agy_hooks(existing: Option<&str>) -> Result<Outcome, String> {
+    if existing.is_none() {
+        return Ok(unchanged());
+    }
+    let mut root = load_object(existing)?;
+    let Some(current) = root.get(SERVER_NAME) else {
+        return Ok(unchanged());
+    };
+    if current.to_value() != parsed(AGY_GROUP) {
+        let note = format!("left the {SERVER_NAME} hook group, because install did not write it");
+        return Ok(Outcome {
+            after: After::Unchanged,
+            notes: vec![note],
+        });
+    }
+    root.remove_key(SERVER_NAME);
+    let notes = vec![format!("removed the {SERVER_NAME} hook group")];
+    Ok(finish(&root, true, true, notes))
 }
 
 // ---- Pi ----------------------------------------------------------------------------------------
@@ -1501,6 +1763,182 @@ mod tests {
         }
     }
 
+    // ---- Codex ----
+
+    fn codex_group(command: &str) -> Value {
+        json!({"hooks": [{"type": "command", "command": command}]})
+    }
+
+    #[test]
+    fn codex_gets_hooks_and_a_stdio_server_in_the_project() {
+        let sandbox = Sandbox::new();
+        let report = sandbox
+            .run(&install(), Agent::Codex, false, false)
+            .expect("install");
+        assert!(report.contains("open /hooks in Codex"), "{report}");
+        let names: Vec<_> = tree(&sandbox.project).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, [".codex/config.toml", ".codex/hooks.json"]);
+        let hooks = fs::read_to_string(sandbox.project.join(".codex/hooks.json")).expect("read");
+        assert_eq!(
+            value(&hooks),
+            json!({"hooks": {
+                "SessionStart": [codex_group("memoryos hook session-start --agent codex")],
+                "UserPromptSubmit": [codex_group("memoryos hook prompt --agent codex")],
+                "Stop": [codex_group("memoryos hook stop --agent codex")],
+                "SessionEnd": [codex_group("memoryos hook session-end --agent codex")],
+                "PreCompact": [codex_group("memoryos hook pre-compact --agent codex")],
+            }})
+        );
+        let config = fs::read_to_string(sandbox.project.join(".codex/config.toml")).expect("read");
+        assert_eq!(
+            config,
+            "[mcp_servers.memoryos]\ncommand = \"memoryos\"\nargs = [\"mcp\"]\n"
+        );
+        // The second run finds both and reports no trust note.
+        let again = sandbox
+            .run(&install(), Agent::Codex, false, false)
+            .expect("again");
+        assert!(!again.contains("open /hooks"), "{again}");
+    }
+
+    #[test]
+    fn codex_global_follows_codex_home() {
+        let sandbox = Sandbox::new();
+        let home = sandbox.home.display().to_string();
+        let codex = sandbox.home.join("elsewhere");
+        let codex_text = codex.display().to_string();
+        let env = move |name: &str| match name {
+            "HOME" => Some(home.clone()),
+            "CODEX_HOME" => Some(codex_text.clone()),
+            _ => None,
+        };
+        let plans = plan(&install(), Agent::Codex, true, &sandbox.project, &env).expect("plan");
+        apply(&plans, false).expect("apply");
+        assert!(codex.join("hooks.json").is_file());
+        assert!(codex.join("config.toml").is_file());
+        assert!(tree(&sandbox.project).is_empty());
+    }
+
+    #[test]
+    fn codex_config_keeps_comments_and_other_servers() {
+        let mine = "# my settings\nmodel = \"gpt-6\" # inline\n\n[mcp_servers.comos]\ncommand = \"comos\"\nargs = [\"mcp\"]\n";
+        let text = written(install_codex_server(Some(mine)).expect("install"));
+        assert!(text.starts_with(mine), "{text}");
+        assert!(text.contains("[mcp_servers.memoryos]\ncommand = \"memoryos\"\nargs = [\"mcp\"]\n"));
+        let back = written(uninstall_codex_server(Some(&text)).expect("uninstall"));
+        assert_eq!(back, mine);
+    }
+
+    #[test]
+    fn codex_leaves_a_memoryos_server_it_did_not_write() {
+        let theirs = "[mcp_servers.memoryos]\ncommand = \"memoryos\"\nargs = [\"mcp\"]\nenv = { A = \"1\" }\n";
+        assert_eq!(
+            install_codex_server(Some(theirs)).expect("install").after,
+            After::Unchanged
+        );
+        let outcome = uninstall_codex_server(Some(theirs)).expect("uninstall");
+        assert_eq!(outcome.after, After::Unchanged);
+        assert!(outcome.notes[0].contains("did not write"));
+    }
+
+    #[test]
+    fn codex_refuses_broken_toml_and_writes_nothing() {
+        let sandbox = Sandbox::new();
+        let config = sandbox.project.join(".codex/config.toml");
+        fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+        fs::write(&config, "[broken").expect("seed");
+        let error = sandbox
+            .run(&install(), Agent::Codex, false, false)
+            .expect_err("broken");
+        assert!(error.contains("not valid TOML"), "{error}");
+        assert!(!sandbox.project.join(".codex/hooks.json").exists());
+    }
+
+    #[test]
+    fn codex_hooks_join_other_hooks_and_leave_them_on_uninstall() {
+        let comos = json!({"hooks": {"Stop": [codex_group("comos hook --kind codex stop")]}});
+        let text = written(install_hooks(Some(&comos.to_string()), &CODEX_HOOKS).expect("install"));
+        assert_eq!(
+            value(&text)["hooks"]["Stop"].as_array().map(Vec::len),
+            Some(2)
+        );
+        let back = written(uninstall_hooks(Some(&text), &CODEX_HOOKS).expect("uninstall"));
+        assert_eq!(value(&back), comos);
+    }
+
+    // ---- agy ----
+
+    #[test]
+    fn agy_gets_a_hook_group_and_a_stdio_server_in_the_workspace() {
+        let sandbox = Sandbox::new();
+        sandbox
+            .run(&install(), Agent::Agy, false, false)
+            .expect("install");
+        let names: Vec<_> = tree(&sandbox.project).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, [".agents/hooks.json", ".agents/mcp_config.json"]);
+        let hooks = fs::read_to_string(sandbox.project.join(".agents/hooks.json")).expect("read");
+        let handler = |command: &str| json!([{"type": "command", "command": command}]);
+        assert_eq!(
+            value(&hooks),
+            json!({"memoryos": {
+                "SessionStart": handler("memoryos hook session-start --agent agy"),
+                "PreInvocation": handler("memoryos hook prompt --agent agy"),
+                "Stop": handler("memoryos hook stop --agent agy"),
+            }})
+        );
+        let mcp =
+            fs::read_to_string(sandbox.project.join(".agents/mcp_config.json")).expect("read");
+        assert_eq!(
+            value(&mcp),
+            json!({"mcpServers": {"memoryos": {"command": "memoryos", "args": ["mcp"]}}})
+        );
+    }
+
+    #[test]
+    fn agy_global_uses_gemini_config() {
+        let sandbox = Sandbox::new();
+        sandbox
+            .run(&install(), Agent::Agy, true, false)
+            .expect("install");
+        assert!(sandbox.home.join(".gemini/config/hooks.json").is_file());
+        assert!(sandbox
+            .home
+            .join(".gemini/config/mcp_config.json")
+            .is_file());
+    }
+
+    #[test]
+    fn agy_group_joins_other_groups_and_leaves_them_on_uninstall() {
+        let comos = json!({"comos": {"Stop": [{"type": "command", "command": "comos hook --kind agy stop"}]}});
+        let text = written(install_agy_hooks(Some(&comos.to_string())).expect("install"));
+        assert!(value(&text)["comos"].is_object());
+        assert_eq!(value(&text)["memoryos"], parsed(AGY_GROUP));
+        let back = written(uninstall_agy_hooks(Some(&text)).expect("uninstall"));
+        assert_eq!(value(&back), comos);
+        // A group the user changed is theirs.
+        let changed = json!({"memoryos": {"Stop": []}}).to_string();
+        assert_eq!(
+            install_agy_hooks(Some(&changed)).expect("install").after,
+            After::Unchanged
+        );
+        assert_eq!(
+            uninstall_agy_hooks(Some(&changed))
+                .expect("uninstall")
+                .after,
+            After::Unchanged
+        );
+    }
+
+    #[test]
+    fn agy_hook_commands_parse_as_hook_commands() {
+        let group = parsed(AGY_GROUP);
+        for (event, handlers) in group.as_object().expect("object") {
+            assert!(["SessionStart", "PreInvocation", "Stop"].contains(&event.as_str()));
+            let command = handlers[0]["command"].as_str().expect("command");
+            assert!(command.starts_with("memoryos hook ") && command.ends_with(" --agent agy"));
+        }
+    }
+
     // ---- Pi ----
 
     #[test]
@@ -1681,7 +2119,13 @@ mod tests {
 
     #[test]
     fn dry_run_writes_nothing() {
-        for agent in [Agent::ClaudeCode, Agent::Opencode, Agent::Pi] {
+        for agent in [
+            Agent::ClaudeCode,
+            Agent::Opencode,
+            Agent::Pi,
+            Agent::Codex,
+            Agent::Agy,
+        ] {
             let sandbox = Sandbox::new();
             let report = sandbox
                 .run(&install(), agent, false, true)
@@ -1707,7 +2151,13 @@ mod tests {
 
     #[test]
     fn a_second_install_touches_nothing_and_makes_no_backup() {
-        for agent in [Agent::ClaudeCode, Agent::Opencode, Agent::Pi] {
+        for agent in [
+            Agent::ClaudeCode,
+            Agent::Opencode,
+            Agent::Pi,
+            Agent::Codex,
+            Agent::Agy,
+        ] {
             let sandbox = Sandbox::new();
             sandbox.run(&install(), agent, false, false).expect("first");
             let before = tree(&sandbox.project);
@@ -1789,7 +2239,13 @@ mod tests {
 
     #[test]
     fn install_then_uninstall_in_an_empty_project_leaves_no_file() {
-        for agent in [Agent::ClaudeCode, Agent::Opencode, Agent::Pi] {
+        for agent in [
+            Agent::ClaudeCode,
+            Agent::Opencode,
+            Agent::Pi,
+            Agent::Codex,
+            Agent::Agy,
+        ] {
             let sandbox = Sandbox::new();
             sandbox
                 .run(&install(), agent, false, false)
@@ -1833,7 +2289,13 @@ mod tests {
 
     #[test]
     fn uninstall_on_a_clean_project_does_nothing() {
-        for agent in [Agent::ClaudeCode, Agent::Opencode, Agent::Pi] {
+        for agent in [
+            Agent::ClaudeCode,
+            Agent::Opencode,
+            Agent::Pi,
+            Agent::Codex,
+            Agent::Agy,
+        ] {
             let sandbox = Sandbox::new();
             let report = sandbox
                 .run(&Op::Uninstall, agent, false, false)

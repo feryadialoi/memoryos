@@ -12,6 +12,7 @@ mod credentials;
 mod doc;
 mod files;
 mod hook;
+mod host;
 mod insight;
 mod install;
 mod knowledge;
@@ -172,22 +173,30 @@ pub enum QuarantineCommand {
 pub enum HookCommand {
     /// Print recalled memories, and the titles and sections of pages related to the working
     /// folder, for the host's context. Never fails the host.
-    SessionStart,
+    SessionStart(HookArgs),
     /// Print memories and page titles related to the user's prompt that this session has not shown
     /// yet, and a reminder to save when the prompt seems to state a fact. Never fails the host.
-    Prompt,
+    Prompt(HookArgs),
     /// Periodically ask the host to save durable facts, or to reflect when stale insights and
-    /// ready topics wait (`MEMORYOS_REFLECT_BACKLOG`, default 3). Never fails the host.
-    Stop,
+    /// ready topics wait (`MEMORYOS_REFLECT_BACKLOG`, default 3). For agy it also does what
+    /// `session-end` does, since agy has no session end hook. Never fails the host.
+    Stop(HookArgs),
     /// At session end, keep the user's typed prompts locally when the session saved nothing, for
     /// the next session start to show. Never fails the host.
-    SessionEnd,
+    SessionEnd(HookArgs),
     /// The same as `session-end`, before the host compacts the conversation. Never fails the host.
-    PreCompact,
+    PreCompact(HookArgs),
     /// Add the hooks and the MCP server to an agent's configuration.
     Install(InstallArgs),
     /// Remove what `hook install` added.
     Uninstall(InstallArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct HookArgs {
+    /// The agent running the hook, for its stdin, output and transcript formats.
+    #[arg(long, value_enum, default_value = "claude-code")]
+    pub agent: Agent,
 }
 
 #[derive(Debug, Args)]
@@ -233,20 +242,20 @@ pub fn ui_connection() -> Result<(String, String), String> {
 
 pub fn run(command: Command) -> Result<(), String> {
     match command {
-        Command::Hook(HookCommand::SessionStart) => {
-            hook::run_session_start();
+        Command::Hook(HookCommand::SessionStart(args)) => {
+            hook::run_session_start(args.agent);
             Ok(())
         }
-        Command::Hook(HookCommand::Prompt) => {
-            hook::run_prompt();
+        Command::Hook(HookCommand::Prompt(args)) => {
+            hook::run_prompt(args.agent);
             Ok(())
         }
-        Command::Hook(HookCommand::Stop) => {
-            hook::run_stop();
+        Command::Hook(HookCommand::Stop(args)) => {
+            hook::run_stop(args.agent);
             Ok(())
         }
-        Command::Hook(HookCommand::SessionEnd | HookCommand::PreCompact) => {
-            hook::run_capture();
+        Command::Hook(HookCommand::SessionEnd(args) | HookCommand::PreCompact(args)) => {
+            hook::run_capture(args.agent);
             Ok(())
         }
         Command::Setup(args) => setup::run(&args),
@@ -347,6 +356,8 @@ mod tests {
         assert!(parse(&["hook", "install", "--agent", "claude-code"]).is_ok());
         assert!(parse(&["hook", "uninstall", "--agent", "opencode", "--dry-run"]).is_ok());
         assert!(parse(&["hook", "install", "--agent", "pi"]).is_ok());
+        assert!(parse(&["hook", "install", "--agent", "codex", "--global"]).is_ok());
+        assert!(parse(&["hook", "install", "--agent", "agy"]).is_ok());
         assert!(parse(&["hook", "install", "--agent", "other"]).is_err());
     }
 
@@ -354,12 +365,31 @@ mod tests {
     fn the_capture_hooks_have_their_host_event_names() {
         assert!(matches!(
             parse(&["hook", "session-end"]),
-            Ok(Command::Hook(HookCommand::SessionEnd))
+            Ok(Command::Hook(HookCommand::SessionEnd(HookArgs {
+                agent: Agent::ClaudeCode
+            })))
         ));
         assert!(matches!(
             parse(&["hook", "pre-compact"]),
-            Ok(Command::Hook(HookCommand::PreCompact))
+            Ok(Command::Hook(HookCommand::PreCompact(_)))
         ));
+    }
+
+    #[test]
+    fn hooks_take_the_agent_and_default_to_claude_code() {
+        assert!(matches!(
+            parse(&["hook", "prompt", "--agent", "agy"]),
+            Ok(Command::Hook(HookCommand::Prompt(HookArgs {
+                agent: Agent::Agy
+            })))
+        ));
+        assert!(matches!(
+            parse(&["hook", "session-start"]),
+            Ok(Command::Hook(HookCommand::SessionStart(HookArgs {
+                agent: Agent::ClaudeCode
+            })))
+        ));
+        assert!(parse(&["hook", "stop", "--agent", "other"]).is_err());
     }
 
     #[test]

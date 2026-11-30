@@ -32,6 +32,25 @@ const COMMIT_TOOLS: [&str; 2] = [
     "mcp__plugin_memoryos_memoryos__commit_facts",
 ];
 
+/// The transcript layout of the agent that wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transcript {
+    /// Claude Code's JSONL, one message per line.
+    Claude,
+    /// Codex's rollout JSONL under `~/.codex/sessions`: typed prompts are `UserMessage` items and
+    /// tool calls are `McpToolCall` items of `item_completed` events (Codex 0.172.0).
+    Codex,
+    /// agy's `transcript.jsonl`: typed prompts are `USER_INPUT` steps from `USER_EXPLICIT`, and tool
+    /// calls are in the `tool_calls` of `PLANNER_RESPONSE` steps, either by their own name or through
+    /// `call_mcp_tool` for a server whose tools load lazily (agy 1.5.18).
+    Agy,
+}
+
+/// agy names an MCP tool `mcp_<server>_<tool>` when it loads the server's tools up front.
+const AGY_COMMIT_TOOL: &str = "mcp_memoryos_commit_facts";
+/// Otherwise the model calls this tool with the server and tool names as arguments.
+const AGY_LAZY_TOOL: &str = "call_mcp_tool";
+
 /// Text the host or a hook put into the user's turn. Each block is removed up to its closing tag, or
 /// to the end when it is not closed.
 const INJECTED_BLOCKS: [(&str, &str); 3] = [
@@ -132,6 +151,7 @@ pub fn capture(
     dir: &Path,
     session_id: &str,
     transcript: &Path,
+    format: Transcript,
     now: SystemTime,
 ) -> Result<(), String> {
     remove_expired(dir, now);
@@ -150,7 +170,7 @@ pub fn capture(
     let from = if from > length { 0 } else { from };
     file.seek(SeekFrom::Start(from))
         .map_err(|e| format!("cannot read the transcript: {e}"))?;
-    let scan = scan(BufReader::new(file));
+    let scan = scan(BufReader::new(file), format);
     if !scan.saved && !scan.prompts.is_empty() {
         append_pending(dir, session_id, scan.prompts)?;
     }
@@ -165,7 +185,7 @@ struct Scan {
     consumed: u64,
 }
 
-fn scan(mut reader: impl BufRead) -> Scan {
+fn scan(mut reader: impl BufRead, format: Transcript) -> Scan {
     let mut scan = Scan::default();
     let mut buffer = Vec::new();
     loop {
@@ -175,9 +195,146 @@ fn scan(mut reader: impl BufRead) -> Scan {
             Ok(_) if !buffer.ends_with(b"\n") => break,
             Ok(read) => scan.consumed += read as u64,
         }
-        read_line(&buffer, &mut scan);
+        let Ok(text) = std::str::from_utf8(&buffer) else {
+            continue;
+        };
+        match format {
+            Transcript::Claude => read_line(text, &mut scan),
+            Transcript::Codex => read_codex_line(text, &mut scan),
+            Transcript::Agy => read_agy_line(text, &mut scan),
+        }
     }
     scan
+}
+
+#[derive(Deserialize)]
+struct CodexLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    payload: Option<CodexPayload>,
+}
+
+#[derive(Deserialize)]
+struct CodexPayload {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    item: Option<CodexItem>,
+}
+
+#[derive(Deserialize)]
+struct CodexItem {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    content: Vec<ContentBlock>,
+    server: Option<String>,
+    tool: Option<String>,
+}
+
+fn read_codex_line(text: &str, scan: &mut Scan) {
+    // Most lines are model output, token counts and tool results. Inside a JSON string a quote is
+    // escaped, so these only match as values.
+    if !text.contains("\"UserMessage\"") && !text.contains("\"McpToolCall\"") {
+        return;
+    }
+    let Ok(line) = serde_json::from_str::<CodexLine>(text) else {
+        return;
+    };
+    let Some(item) = line
+        .payload
+        .filter(|payload| payload.kind.as_deref() == Some("item_completed"))
+        .and_then(|payload| payload.item)
+    else {
+        return;
+    };
+    if line.kind.as_deref() != Some("event_msg") {
+        return;
+    }
+    match item.kind.as_deref() {
+        Some("McpToolCall") => {
+            let ours = item
+                .server
+                .as_deref()
+                .is_some_and(|server| server.contains("memoryos"));
+            if ours && item.tool.as_deref() == Some("commit_facts") {
+                scan.saved = true;
+            }
+        }
+        Some("UserMessage") => {
+            let typed = item
+                .content
+                .into_iter()
+                .filter(|block| block.kind.as_deref() == Some("text"))
+                .filter_map(|block| block.text)
+                .collect::<Vec<_>>()
+                .join("\n");
+            if let Some(prompt) = cleaned(&typed) {
+                scan.prompts.push(prompt);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Deserialize)]
+struct AgyLine {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    source: Option<String>,
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<AgyToolCall>,
+}
+
+#[derive(Deserialize)]
+struct AgyToolCall {
+    name: Option<String>,
+    args: Option<AgyToolArgs>,
+}
+
+/// agy keeps each argument as JSON text: `"ServerName": "\"memoryos\""`.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct AgyToolArgs {
+    server_name: Option<String>,
+    tool_name: Option<String>,
+}
+
+impl AgyToolCall {
+    fn commits(&self) -> bool {
+        match self.name.as_deref() {
+            Some(AGY_COMMIT_TOOL) => true,
+            Some(AGY_LAZY_TOOL) => self.args.as_ref().is_some_and(|args| {
+                unquoted(args.server_name.as_deref()) == Some("memoryos")
+                    && unquoted(args.tool_name.as_deref()) == Some("commit_facts")
+            }),
+            _ => false,
+        }
+    }
+}
+
+fn unquoted(text: Option<&str>) -> Option<&str> {
+    text.map(|text| text.trim().trim_matches('"'))
+}
+
+fn read_agy_line(text: &str, scan: &mut Scan) {
+    let mentions_commit = text.contains("commit_facts");
+    if !mentions_commit && !text.contains("\"USER_INPUT\"") {
+        return;
+    }
+    let Ok(line) = serde_json::from_str::<AgyLine>(text) else {
+        return;
+    };
+    if mentions_commit && line.tool_calls.iter().any(AgyToolCall::commits) {
+        scan.saved = true;
+    }
+    let typed = line.kind.as_deref() == Some("USER_INPUT")
+        && line.source.as_deref() == Some("USER_EXPLICIT");
+    if let (true, Some(content)) = (typed, line.content) {
+        if let Some(prompt) = cleaned(&crate::host::user_request(&content)) {
+            scan.prompts.push(prompt);
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -208,10 +365,7 @@ struct ContentBlock {
     name: Option<String>,
 }
 
-fn read_line(bytes: &[u8], scan: &mut Scan) {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return;
-    };
+fn read_line(text: &str, scan: &mut Scan) {
     let mentions_commit = text.contains("commit_facts");
     // Tool results are most of a transcript's bytes and never hold a typed prompt. Inside a JSON
     // string a quote is escaped, so this key only matches as a key.
@@ -270,7 +424,12 @@ fn typed_prompt(content: &RawValue) -> Option<String> {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let cleaned = strip_injected(&text);
+    cleaned(&text)
+}
+
+/// `text` without what the host or a hook added to it, or `None` when nothing typed is left.
+fn cleaned(text: &str) -> Option<String> {
+    let cleaned = strip_injected(text);
     let cleaned = cleaned.trim();
     let from_host = INJECTED_PREFIXES
         .iter()
@@ -453,7 +612,7 @@ mod tests {
 
     fn scan_lines(lines: &[String]) -> Scan {
         let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
-        scan(Cursor::new(text.into_bytes()))
+        scan(Cursor::new(text.into_bytes()), Transcript::Claude)
     }
 
     #[test]
@@ -514,7 +673,7 @@ mod tests {
     fn a_partial_last_line_is_not_consumed() {
         let whole = user(json!("first"));
         let text = format!("{whole}\n{{\"type\":\"user\"");
-        let scan = scan(Cursor::new(text.into_bytes()));
+        let scan = scan(Cursor::new(text.into_bytes()), Transcript::Claude);
         assert_eq!(scan.prompts, ["first"]);
         assert_eq!(scan.consumed, whole.len() as u64 + 1);
     }
@@ -629,7 +788,7 @@ mod tests {
             &transcript,
             &[user(json!("my key is sk-abcdefghijklmnop1234"))],
         );
-        capture(&state, "s", &transcript, now).expect("capture");
+        capture(&state, "s", &transcript, Transcript::Claude, now).expect("capture");
         let file = pending_file(&state, "s");
         assert_eq!(read_prompts(&file), ["my key is [redacted]"]);
         #[cfg(unix)]
@@ -640,7 +799,7 @@ mod tests {
         }
 
         // Only what came after the last capture is read: nothing new, nothing added.
-        capture(&state, "s", &transcript, now).expect("again");
+        capture(&state, "s", &transcript, Transcript::Claude, now).expect("again");
         assert_eq!(read_prompts(&file).len(), 1);
 
         // A part with a save adds nothing.
@@ -651,12 +810,12 @@ mod tests {
                 assistant_calls(COMMIT_TOOLS[1]),
             ],
         );
-        capture(&state, "s", &transcript, now).expect("saved part");
+        capture(&state, "s", &transcript, Transcript::Claude, now).expect("saved part");
         assert_eq!(read_prompts(&file).len(), 1);
 
         // A later part without one is added after the first.
         append_transcript(&transcript, &[user(json!("we use Postgres"))]);
-        capture(&state, "s", &transcript, now).expect("later part");
+        capture(&state, "s", &transcript, Transcript::Claude, now).expect("later part");
         assert_eq!(
             read_prompts(&file),
             ["my key is [redacted]", "we use Postgres"]
@@ -674,15 +833,149 @@ mod tests {
                 assistant_calls(COMMIT_TOOLS[0]),
             ],
         );
-        capture(dir.path(), "s", &transcript, SystemTime::now()).expect("capture");
+        capture(
+            dir.path(),
+            "s",
+            &transcript,
+            Transcript::Claude,
+            SystemTime::now(),
+        )
+        .expect("capture");
         assert!(!pending_dir(dir.path()).exists());
+    }
+
+    fn codex_user(text: &str) -> String {
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "UserMessage", "id": "u",
+            "content": [{"type": "text", "text": text, "text_elements": []}],
+        }}})
+        .to_string()
+    }
+
+    fn codex_tool(server: &str, tool: &str) -> String {
+        json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {
+            "type": "McpToolCall", "id": "t", "server": server, "tool": tool,
+            "arguments": {}, "status": "completed",
+        }}})
+        .to_string()
+    }
+
+    fn agy_user(text: &str) -> String {
+        json!({
+            "step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: now.\n</ADDITIONAL_METADATA>"),
+        })
+        .to_string()
+    }
+
+    fn agy_calls(name: &str) -> String {
+        json!({
+            "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": name, "args": {}}],
+        })
+        .to_string()
+    }
+
+    fn scan_as(lines: &[String], format: Transcript) -> Scan {
+        let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        scan(Cursor::new(text.into_bytes()), format)
+    }
+
+    #[test]
+    fn codex_rollouts_give_typed_prompts_and_saves() {
+        let developer = json!({"type": "response_item", "payload": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": "<environment_context>x</environment_context>"}],
+        }})
+        .to_string();
+        let found = scan_as(
+            &[
+                developer,
+                codex_user("my editor is helix"),
+                codex_tool("comos", "comos_ask"),
+            ],
+            Transcript::Codex,
+        );
+        assert_eq!(found.prompts, ["my editor is helix"]);
+        assert!(!found.saved);
+        let saved = scan_as(
+            &[
+                codex_user("we use Postgres"),
+                codex_tool("memoryos", "commit_facts"),
+            ],
+            Transcript::Codex,
+        );
+        assert!(saved.saved);
+        // A Claude Code transcript read as Codex's yields nothing, and the other way round.
+        assert!(scan_as(&[user(json!("hello there"))], Transcript::Codex)
+            .prompts
+            .is_empty());
+        assert!(scan_as(&[codex_user("hello there")], Transcript::Claude)
+            .prompts
+            .is_empty());
+    }
+
+    #[test]
+    fn agy_transcripts_give_typed_prompts_and_saves() {
+        let system =
+            json!({"source": "SYSTEM", "type": "USER_INPUT", "content": "injected"}).to_string();
+        let found = scan_as(
+            &[
+                system,
+                agy_user("my name is Ada"),
+                agy_calls("mcp_comos_comos_ask"),
+            ],
+            Transcript::Agy,
+        );
+        assert_eq!(found.prompts, ["my name is Ada"]);
+        assert!(!found.saved);
+        let saved = scan_as(
+            &[agy_user("we deploy on Fridays"), agy_calls(AGY_COMMIT_TOOL)],
+            Transcript::Agy,
+        );
+        assert!(saved.saved);
+        // The lazy form, as agy 1.5.18 writes it: each argument is JSON text.
+        let lazy = |server: &str, tool: &str| {
+            json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [{
+                "name": "call_mcp_tool",
+                "args": {"Arguments": "{}", "ServerName": format!("\"{server}\""), "ToolName": format!("\"{tool}\"")},
+            }]})
+            .to_string()
+        };
+        assert!(scan_as(&[lazy("memoryos", "commit_facts")], Transcript::Agy).saved);
+        assert!(!scan_as(&[lazy("other", "commit_facts")], Transcript::Agy).saved);
+        assert!(!scan_as(&[lazy("memoryos", "recall")], Transcript::Agy).saved);
+    }
+
+    #[test]
+    fn capture_reads_each_agents_transcript() {
+        let dir = tempfile::tempdir().expect("dir");
+        for (session, format, line) in [
+            ("codex", Transcript::Codex, codex_user("I prefer tabs")),
+            ("agy", Transcript::Agy, agy_user("I prefer tabs")),
+        ] {
+            let transcript = dir.path().join(format!("{session}.jsonl"));
+            write_transcript(&transcript, &[line]);
+            capture(dir.path(), session, &transcript, format, SystemTime::now()).expect("capture");
+            assert_eq!(
+                read_prompts(&pending_file(dir.path(), session)),
+                ["I prefer tabs"]
+            );
+        }
     }
 
     #[test]
     fn a_missing_transcript_is_an_error() {
         let dir = tempfile::tempdir().expect("dir");
         let missing = dir.path().join("missing.jsonl");
-        assert!(capture(dir.path(), "s", &missing, SystemTime::now()).is_err());
+        assert!(capture(
+            dir.path(),
+            "s",
+            &missing,
+            Transcript::Claude,
+            SystemTime::now()
+        )
+        .is_err());
     }
 
     #[test]
@@ -698,7 +991,14 @@ mod tests {
         assert!(size > 20_000_000, "{size}");
 
         let started = Instant::now();
-        capture(dir.path(), "s", &transcript, SystemTime::now()).expect("capture");
+        capture(
+            dir.path(),
+            "s",
+            &transcript,
+            Transcript::Claude,
+            SystemTime::now(),
+        )
+        .expect("capture");
         let took = started.elapsed();
         assert!(took < Duration::from_secs(5), "{took:?}");
         assert_eq!(

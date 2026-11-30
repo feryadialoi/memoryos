@@ -135,8 +135,10 @@ policy with no inline scripts.
 CLI, using `MEMORYOS_URL` and `MEMORYOS_API_KEY` (any agent without MCP can use these):
 `memoryos recall`, `candidates`, `commit`, `quarantine list|approve|reject`, and
 `memoryos hook session-start|prompt|stop|session-end|pre-compact|install --agent
-claude-code|opencode|pi`, as shown in
-`README.md`. The hooks recall from `MEMORYOS_HOOK_SCOPES` (default `agent:coding-agent`), then
+claude-code|opencode|pi|codex|agy`, as shown in
+`README.md`. The event hooks take `--agent` too (default `claude-code`): `codex` reads Codex's rollout
+transcript for capture, and `agy` also rewrites agy's camelCase stdin and JSON output, runs the prompt
+hook from PreInvocation once per user input, and captures from Stop. The hooks recall from `MEMORYOS_HOOK_SCOPES` (default `agent:coding-agent`), then
   from the shared spaces named in the nearest `.memoryos.toml` at or above the working folder
   (`spaces = ["ops", "shared:team"]`; a bare name means `shared:<name>`, and entries that are not
   shared spaces are ignored). `memoryos mcp` uses the same list for its defaults. The first hook

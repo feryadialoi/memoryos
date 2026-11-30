@@ -843,8 +843,14 @@ fn uninstall(
     let agents = match agent {
         Some(agent) => vec![agent],
         // Pi has no global configuration from `setup`.
-        None if global => vec![Agent::ClaudeCode, Agent::Opencode],
-        None => vec![Agent::ClaudeCode, Agent::Opencode, Agent::Pi],
+        None if global => vec![Agent::ClaudeCode, Agent::Opencode, Agent::Codex, Agent::Agy],
+        None => vec![
+            Agent::ClaudeCode,
+            Agent::Opencode,
+            Agent::Pi,
+            Agent::Codex,
+            Agent::Agy,
+        ],
     };
     let mut plans = Vec::new();
     for agent in agents {
@@ -1316,7 +1322,13 @@ mod tests {
 
     #[test]
     fn no_key_reaches_any_agent_configuration() {
-        for agent in [Agent::ClaudeCode, Agent::Opencode, Agent::Pi] {
+        for agent in [
+            Agent::ClaudeCode,
+            Agent::Opencode,
+            Agent::Pi,
+            Agent::Codex,
+            Agent::Agy,
+        ] {
             let sandbox = Sandbox::new();
             let stack = FakeStack::default();
             let report = sandbox.setup(&stack, agent).expect("setup");

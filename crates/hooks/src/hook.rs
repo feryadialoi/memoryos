@@ -18,8 +18,10 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::api::{Api, PageHit};
-use crate::capture::{self, Pending, UNSAVED_CLOSE, UNSAVED_OPEN};
+use crate::capture::{self, Pending, Transcript, UNSAVED_CLOSE, UNSAVED_OPEN};
 use crate::config::{self, process_env, Env};
+use crate::host::{self, Event};
+use crate::install::Agent;
 use crate::turns;
 
 /// Bounds all of a hook's requests together, connection included, so a stopped server cannot stall
@@ -125,33 +127,63 @@ pub(crate) const REFLECT_REASON: &str = "Before stopping, call reflect_batch and
                                          with insight_write, insight_confirm, insight_retire or \
                                          reflect_decline.";
 
-pub fn run_session_start() {
+/// The agent's stdin in Claude Code's form, or `None` when this event has nothing to do.
+fn host_input(agent: Agent, event: Event) -> Result<Option<String>, String> {
+    let raw = read_host_input(STDIN_WAIT)?;
+    host::input(agent, event, &raw, &process_env)
+}
+
+pub fn run_session_start(agent: Agent) {
     finish(|| {
-        let input = read_host_input(STDIN_WAIT)?;
+        let Some(input) = host_input(agent, Event::SessionStart)? else {
+            return Ok(None);
+        };
         let cwd = std::env::current_dir().ok();
-        session_start(&input, &process_env, cwd.as_deref(), SystemTime::now()).map(Some)
+        let text = session_start(&input, &process_env, cwd.as_deref(), SystemTime::now())?;
+        Ok(host::output(agent, Event::SessionStart, Some(text)))
     });
 }
 
-pub fn run_prompt() {
+pub fn run_prompt(agent: Agent) {
     finish(|| {
-        let input = read_host_input(STDIN_WAIT)?;
-        prompt(&input, &process_env)
+        let Some(input) = host_input(agent, Event::Prompt)? else {
+            return Ok(None);
+        };
+        let text = prompt(&input, &process_env)?;
+        Ok(host::output(agent, Event::Prompt, text))
     });
 }
 
-pub fn run_stop() {
+pub fn run_stop(agent: Agent) {
     finish(|| {
-        let input = read_host_input(STDIN_WAIT)?;
-        stop(&input, &process_env, SystemTime::now())
+        let Some(input) = host_input(agent, Event::Stop)? else {
+            return Ok(None);
+        };
+        let now = SystemTime::now();
+        let text = stop(&input, &process_env, now)?;
+        // agy has no session end or pre-compact hook, so a turn that ends captures instead. A turn
+        // the reminder continues is captured when it ends, with the save it was asked for. A failed
+        // capture is left for the next turn, which reads the same part again because the marker
+        // only moves on success.
+        if agent == Agent::Agy && text.is_none() {
+            let _ = capture_session(&input, &process_env, host::transcript(agent), now);
+        }
+        Ok(host::output(agent, Event::Stop, text))
     });
 }
 
 /// `hook session-end` and `hook pre-compact`: both keep the session's unsaved prompts.
-pub fn run_capture() {
+pub fn run_capture(agent: Agent) {
     finish(|| {
-        let input = read_host_input(STDIN_WAIT)?;
-        capture_session(&input, &process_env, SystemTime::now())
+        let Some(input) = host_input(agent, Event::Capture)? else {
+            return Ok(None);
+        };
+        capture_session(
+            &input,
+            &process_env,
+            host::transcript(agent),
+            SystemTime::now(),
+        )
     });
 }
 
@@ -752,7 +784,12 @@ struct CaptureInput {
 }
 
 /// Needs no server: it reads the transcript and writes a local file.
-fn capture_session(input: &str, env: Env<'_>, now: SystemTime) -> Result<Option<String>, String> {
+fn capture_session(
+    input: &str,
+    env: Env<'_>,
+    format: Transcript,
+    now: SystemTime,
+) -> Result<Option<String>, String> {
     if input.trim().is_empty() {
         return Err("no JSON on stdin".to_owned());
     }
@@ -767,7 +804,7 @@ fn capture_session(input: &str, env: Env<'_>, now: SystemTime) -> Result<Option<
         .filter(|path| !path.is_empty())
         .ok_or("stdin has no transcript_path")?;
     let dir = config::state_dir(env)?;
-    capture::capture(&dir, &session_id, Path::new(&transcript), now)?;
+    capture::capture(&dir, &session_id, Path::new(&transcript), format, now)?;
     Ok(None)
 }
 
@@ -1382,7 +1419,8 @@ mod tests {
             json!({"session_id": "s"}).to_string(),
             json!({"session_id": "s", "transcript_path": missing}).to_string(),
         ] {
-            let (stdout, stderr) = guarded(|| capture_session(&bad, &env, SystemTime::now()));
+            let (stdout, stderr) =
+                guarded(|| capture_session(&bad, &env, Transcript::Claude, SystemTime::now()));
             assert_eq!(stdout, "", "{bad:?}");
             assert_eq!(stderr.lines().count(), 1, "{bad:?}");
         }
@@ -1402,7 +1440,8 @@ mod tests {
             "reason": "exit",
         })
         .to_string();
-        let (stdout, stderr) = guarded(|| capture_session(&input, &env, SystemTime::now()));
+        let (stdout, stderr) =
+            guarded(|| capture_session(&input, &env, Transcript::Claude, SystemTime::now()));
         assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
         let dir = config::state_dir(&env).expect("dir");
         let loaded = capture::load_pending(&dir, SystemTime::now());

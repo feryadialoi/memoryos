@@ -53,7 +53,7 @@ It puts `memoryos` in `~/.local/bin` and runs `memoryos setup --local`: SQLite i
 `~/.local/share/memoryos`, the server on `127.0.0.1:6366` with the `bge-reranker-base` reranker,
 two keys, and Claude Code's hooks and MCP. The first start downloads about 760 MB of models. After
 a reboot, the `memoryos mcp` that Claude Code launches starts the server again.
-`MEMORYOS_AGENT=opencode` or `pi` connects another agent.
+`MEMORYOS_AGENT=opencode`, `pi`, `codex` or `agy` connects another agent.
 
 | | |
 |---|---|
@@ -80,7 +80,7 @@ model decides what to remember, and embeddings run locally in the container.
 ```bash
 cargo install --path crates/server
 cd your-project
-memoryos setup --agent claude-code   # or: opencode, pi
+memoryos setup --agent claude-code   # or: opencode, pi, codex, agy
 ```
 
 The first run builds the image, which takes several minutes, and downloads a 481 MB embedding model,
@@ -131,7 +131,7 @@ memoryos reranker status                   # settings, and the model the running
 | 📁 **Where things live** | `~/.config/memoryos`: `credentials.json` (mode 0600), the database and the generated password |
 | 🔑 **Agent key** | Used by hooks and MCP. Scopes `agent:*`, `user:*`, `shared:*`, not an admin |
 | 🛡️ **Admin key** | Used only by `memoryos quarantine` |
-| 🎯 **Scope** | The current project by default, or `--global` for Claude Code and OpenCode |
+| 🎯 **Scope** | The current project by default, or `--global` for every agent except Pi |
 | 🧹 **Removing it** | `memoryos setup --uninstall` keeps your data. Add `--delete-data` to erase it |
 
 > [!WARNING]
@@ -465,13 +465,41 @@ Project scope only: `setup` does not touch `~/.pi/agent/mcp.json`.
 </details>
 
 <details>
+<summary><b>Codex setup</b></summary>
+
+`.codex/hooks.json` and an `[mcp_servers.memoryos]` table in `.codex/config.toml`, or with `--global` the
+same files in `$CODEX_HOME` (default `~/.codex`). Codex reads Claude Code's hook format, so it gets all
+five hooks, run as `memoryos hook <event> --agent codex` so that capture reads Codex's rollout
+transcript. Only the memoryos table of `config.toml` is edited, and comments stay. Codex runs a new
+hook only after you trust it, so open `/hooks` in Codex once after setup. It reads a project's `.codex`
+folder only when the project's trust is saved in `~/.codex/config.toml` (Codex asks the first time you
+open the folder); a `-c projects...` override for one run is not enough.
+
+</details>
+
+<details>
+<summary><b>agy (Antigravity CLI) setup</b></summary>
+
+A `memoryos` group in `.agents/hooks.json` and an entry in `.agents/mcp_config.json`, or with `--global`
+the same files in `~/.gemini/config`. agy has no prompt, session end or pre-compact event, and it reads
+JSON from hooks, so `--agent agy` rewrites the hook's input and output:
+
+| agy event | Runs | Difference |
+|---|---|---|
+| SessionStart | `hook session-start` | Text is sent as an `injectSteps` system message |
+| PreInvocation | `hook prompt` | Runs before every model call, so it recalls only when the user's input is new |
+| Stop | `hook stop`, then capture | Only when `fullyIdle`. Capture runs at the end of each turn, not of the session, so a turn without a save keeps its prompts even when a later turn saves. A stop with `executionNum` above 0 counts as already continued, because agy 1.5.18 sends `continuationActive` false even then |
+
+</details>
+
+<details>
 <summary><b>Agent configuration only</b></summary>
 
 For a server you already run. Set `MEMORYOS_URL` and `MEMORYOS_API_KEY`, which override the stored
 credentials for every command:
 
 ```bash
-memoryos hook install --agent claude-code   # or: opencode, pi
+memoryos hook install --agent claude-code   # or: opencode, pi, codex, agy
 memoryos hook uninstall --agent claude-code
 ```
 
@@ -483,13 +511,18 @@ The `memoryos hook` commands never fail the host: on an error they log to stderr
 |---|---|
 | OpenCode 2.2.5 | The plugin loads, and MCP connects through `memoryos mcp` with 6 tools. In an `opencode run` turn, the prompt hook added recalled memories, and at the end of the turn the save reminder made the agent continue once and then stop |
 | Pi 1.4.0 | `pi mcp list` connects through `memoryos mcp` with 6 tools, in a trusted project |
+| Codex 0.172.0 | In a trusted project, a `codex exec` turn saw the session-start memories, Stop counted the turn, and SessionEnd kept the typed prompt from the rollout. `codex exec` with the reflect job's approval override called `recall` without asking |
+| agy 1.5.18 | A `agy -p` turn saw the session-start memories, the workspace MCP server loaded all its tools, and the save reminder continued the turn once and then let it stop. `agy -p` with the reflect job's `--settings` called `recall` without asking |
 | Claude Code | Not run. Only the written files and the proxy are tested |
 
-Untested in all three: a model actually calling the tools, the OpenCode compaction hook firing, and
-Pi following its `AGENTS.md` block.
+Untested: OpenCode, Pi and Claude Code models calling the tools, the OpenCode compaction hook firing,
+Pi following its `AGENTS.md` block, Codex's PreCompact hook, and a real agy `commit_facts` call in
+capture (its transcript form is checked against other servers' calls).
 
 References:
 [Claude Code hooks](https://code.claude.com/docs/en/hooks),
+[Codex hooks](https://learn.chatgpt.com/docs/hooks),
+[agy hooks](https://antigravity.google/docs/hooks),
 [OpenCode plugins](https://opencode.ai/v2/docs/build/plugins/).
 
 ## 🗺️ Roadmap

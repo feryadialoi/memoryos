@@ -222,6 +222,19 @@ pub fn opencode_config_dir(env: Env<'_>) -> Result<PathBuf, String> {
     Ok(config_home(env)?.join("opencode"))
 }
 
+/// Where Codex keeps its configuration: `$CODEX_HOME`, or `~/.codex`.
+pub fn codex_home(env: Env<'_>) -> Result<PathBuf, String> {
+    match env("CODEX_HOME").map(PathBuf::from) {
+        Some(path) if path.is_absolute() => Ok(path),
+        _ => Ok(home(env)?.join(".codex")),
+    }
+}
+
+/// Where agy (Antigravity CLI) reads its global `hooks.json` and `mcp_config.json`.
+pub fn agy_config_dir(env: Env<'_>) -> Result<PathBuf, String> {
+    Ok(home(env)?.join(".gemini").join("config"))
+}
+
 /// Where systemd looks for the user's own units.
 pub fn systemd_user_dir(env: Env<'_>) -> Result<PathBuf, String> {
     Ok(config_home(env)?.join("systemd").join("user"))
@@ -401,6 +414,22 @@ mod tests {
             PathBuf::from("/h/.local/state/memoryos/hook-turns")
         );
         assert!(state_dir(&with(&[])).is_err());
+    }
+
+    #[test]
+    fn codex_home_follows_codex_home_when_absolute() {
+        assert_eq!(
+            codex_home(&with(&[("HOME", "/h")])).expect("dir"),
+            PathBuf::from("/h/.codex")
+        );
+        assert_eq!(
+            codex_home(&with(&[("HOME", "/h"), ("CODEX_HOME", "/c")])).expect("dir"),
+            PathBuf::from("/c")
+        );
+        assert_eq!(
+            codex_home(&with(&[("HOME", "/h"), ("CODEX_HOME", "rel")])).expect("dir"),
+            PathBuf::from("/h/.codex")
+        );
     }
 
     #[test]
