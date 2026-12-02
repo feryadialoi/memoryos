@@ -302,7 +302,10 @@ AND (invalidated_at IS NULL OR invalidated_at > K)
    reranked order. Each moved fact takes the step 5 score of the slot it lands on, so scores stay
    descending and on one scale. Facts past the window keep their order behind it. With the reranker
    off, not loaded yet, failing, or slower than 2 seconds, recall logs a warning (except when off)
-   and keeps the step 5 order. On a 10 core Apple M-series CPU, 10 pairs took a median 207 ms
+   and keeps the step 5 order. The one model scores one call at a time; a call that cannot have it
+   within 1.5 seconds keeps the step 5 order without a warning, since too little of its 2 seconds
+   is left for inference. `memoryos_rerank_total` counts every call by list and outcome (`done`, `skipped`,
+   `timed_out`, `failed`). On a 10 core Apple M-series CPU, 10 pairs took a median 207 ms
    and 20 pairs of 512 tokens took 8.7 s, which is why pairs are now cut at 256 tokens.
 7. Near copies: walking down the ranking, drop a fact with the same subject, predicate and object as
    a higher ranked one and the same statement once lowercased and reduced to its letter and digit
@@ -577,7 +580,7 @@ to save.
 - `LocalReranker` adds about 1.3 GiB at its peak (1.26 GiB maximum resident set for load plus 15
   queries of 10 pairs, 1.64 GiB with 20 pairs of 512 tokens, measured on macOS, not yet in the Linux
   container). A call that overruns its 2 second timeout keeps running and holds the model, so recalls
-  behind it also fall back to the fused order until it ends.
+  behind it are skipped (fused order) after 1.5 seconds until it ends.
 - A fact backdated between two facts of a chain ends at the later one but does not close the earlier
   one, so `as_of` in that gap returns both. Backdating before the whole chain is exact.
 - The subject and predicate rule covers `Add` only. A `supersedes` naming a lower-trust fact is checked

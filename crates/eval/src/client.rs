@@ -3,6 +3,7 @@
 //! Response types are declared here rather than imported from `memoryos-core`, so a server that
 //! drifts from the published contract shows up as a decode error.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -744,6 +745,18 @@ impl Client {
         }
     }
 
+    /// Reranker calls the server has counted since it started, by outcome (`done`, `skipped`,
+    /// `timed_out`, `failed`) and summed over lists, read from `/metrics`. `None` when the
+    /// endpoint cannot be read, as with a server too old to count them.
+    pub async fn rerank_counts(&self) -> Option<BTreeMap<String, u64>> {
+        let url = format!("{}/metrics", self.base_url);
+        let response = self.http.get(url).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        Some(parse_rerank_counts(&response.text().await.ok()?))
+    }
+
     /// Sends one request. A 429 is the server asking us to slow down, so it waits and retries
     /// rather than failing the case. Every other status goes back to the caller.
     async fn send(
@@ -785,6 +798,27 @@ impl Client {
     }
 }
 
+/// Sums `memoryos_rerank_total{list="..",outcome=".."} N` lines by outcome.
+fn parse_rerank_counts(text: &str) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("memoryos_rerank_total{") else {
+            continue;
+        };
+        let Some((labels, value)) = rest.split_once("} ") else {
+            continue;
+        };
+        let outcome = labels
+            .split(',')
+            .find_map(|label| label.strip_prefix("outcome=\""))
+            .map(|value| value.trim_end_matches('"'));
+        if let (Some(outcome), Ok(value)) = (outcome, value.trim().parse::<f64>()) {
+            *counts.entry(outcome.to_owned()).or_insert(0) += value as u64;
+        }
+    }
+    counts
+}
+
 /// Serializing these request types cannot fail: they hold only strings, numbers and timestamps.
 fn to_body<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
@@ -813,5 +847,24 @@ fn status_error(method: &Method, path: &str, status: StatusCode, text: String) -
         path: path.to_owned(),
         status: status.as_u16(),
         body: text.chars().take(300).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rerank_counts_sum_over_lists_and_skip_other_lines() {
+        let text = "# HELP memoryos_rerank_total Reranker calls\n\
+                    # TYPE memoryos_rerank_total counter\n\
+                    memoryos_rerank_total{list=\"facts\",outcome=\"done\"} 5\n\
+                    memoryos_rerank_total{list=\"pages\",outcome=\"done\"} 2\n\
+                    memoryos_rerank_total{list=\"facts\",outcome=\"skipped\"} 3\n\
+                    memoryos_recall_duration_seconds_count 9\n";
+        let counts = parse_rerank_counts(text);
+        assert_eq!(counts.get("done"), Some(&7));
+        assert_eq!(counts.get("skipped"), Some(&3));
+        assert_eq!(counts.len(), 2);
     }
 }

@@ -12,6 +12,7 @@ pub mod report;
 pub mod score;
 pub mod suites;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use chrono::Utc;
@@ -103,6 +104,26 @@ fn parse_ratio(raw: &str) -> Result<f64, String> {
     }
 }
 
+/// Adds the reranker calls the server counted during a suite to its metrics, as `rerank_<outcome>`,
+/// so a run shows how many answers were not reranked. Nothing when either count is missing. Other
+/// clients of the same server are counted too.
+fn add_reranks(
+    report: &mut SuiteReport,
+    before: Option<BTreeMap<String, u64>>,
+    after: Option<BTreeMap<String, u64>>,
+) {
+    let (Some(before), Some(after), Some(metrics)) =
+        (before, after, report.metrics.as_object_mut())
+    else {
+        return;
+    };
+    for outcome in ["done", "skipped", "timed_out", "failed"] {
+        let count = |counts: &BTreeMap<String, u64>| counts.get(outcome).copied().unwrap_or(0);
+        let delta = count(&after).saturating_sub(count(&before));
+        metrics.insert(format!("rerank_{outcome}"), delta.into());
+    }
+}
+
 /// Runs the selected suites and writes the report. `Report::passed` says whether every gate held.
 pub async fn run(args: &Args) -> Result<Report, Box<dyn std::error::Error>> {
     let started_at = Utc::now();
@@ -118,8 +139,11 @@ pub async fn run(args: &Args) -> Result<Report, Box<dyn std::error::Error>> {
     let mut suites: Vec<SuiteReport> = Vec::new();
     if args.wants(Suite::Recall) {
         let cases = dataset::load_recall()?;
+        let before = ctx.client.rerank_counts().await;
         let results = suites::run_recall(&ctx, &cases, concurrency).await;
-        suites.push(score::recall_report(&results, args.min_recall)?);
+        let mut report = score::recall_report(&results, args.min_recall)?;
+        add_reranks(&mut report, before, ctx.client.rerank_counts().await);
+        suites.push(report);
     }
     if args.wants(Suite::Staleness) {
         let cases = dataset::load_staleness()?;
@@ -134,9 +158,12 @@ pub async fn run(args: &Args) -> Result<Report, Box<dyn std::error::Error>> {
     if args.wants(Suite::Pages) {
         let data = dataset::load_pages()?;
         let recall_cases = dataset::load_recall()?;
+        let before = ctx.client.rerank_counts().await;
         let run =
             pages::run_pages(&ctx, &data, &recall_cases, concurrency, args.latency_calls).await;
-        suites.push(score::pages_report(&run, args.min_page_hit)?);
+        let mut report = score::pages_report(&run, args.min_page_hit)?;
+        add_reranks(&mut report, before, ctx.client.rerank_counts().await);
+        suites.push(report);
     }
     if args.wants(Suite::Insights) {
         let recall_cases = dataset::load_recall()?;

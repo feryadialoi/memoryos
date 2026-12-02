@@ -96,11 +96,16 @@ pub async fn serve(
     let embedder = build_embedder(&config)?;
     let (reranker, reranker_readiness) = build_reranker(&config);
     let reranker_model = reranker.as_ref().map(|_| config.rerank_model);
+    let metrics = Metrics::new().map_err(|e| format!("cannot create metrics: {e}"))?;
     let mut retriever = Retriever::new(memory_store.clone(), embedder.clone());
     if let Some(reranker) = &reranker {
-        retriever = retriever.with_reranker(reranker.clone(), config.rerank_top);
+        let observed = metrics.clone();
+        retriever = retriever
+            .with_reranker(reranker.clone(), config.rerank_top)
+            .with_rerank_observer(Arc::new(move |list, outcome| {
+                observed.rerank_finished(list, outcome)
+            }));
     }
-    let metrics = Metrics::new().map_err(|e| format!("cannot create metrics: {e}"))?;
     let services = Services {
         store,
         retriever: Arc::new(retriever),
