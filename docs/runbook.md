@@ -246,6 +246,7 @@ Revoking takes effect on the next request: the drill went from 200 to 401 withou
 | `memoryos_http_requests_total{status=~"5.."}` | 500 is usually the database, and 502 is the embedding model |
 | `memoryos_http_request_duration_seconds` | Latency by route |
 | `memoryos_recall_duration_seconds` | Target is p95 under 200 ms, not yet measured at scale |
+| `memoryos_rerank_total` | By `list` and `outcome`. A rising share of `skipped` or `timed_out` means recalls queue for the one reranker model and answer in the fused order |
 | Logs, JSON on stdout | `not ready`, `query embedding timed out`, `reranking timed out`, `reranking failed` |
 | Container memory | Near `MEMORYOS_MEM_LIMIT`. OOM shows as a restart with exit code 137 |
 

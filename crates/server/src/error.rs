@@ -130,6 +130,14 @@ impl From<Error> for ApiError {
                     "the embedding model failed",
                 )
             }
+            Error::Busy(detail) => {
+                tracing::warn!(error = %detail, "busy");
+                Self::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "busy",
+                    "the server is busy, try again",
+                )
+            }
             Error::Storage(detail) => {
                 tracing::error!(error = %detail, "storage error");
                 Self::internal()
@@ -184,6 +192,7 @@ mod tests {
                 "block_too_large",
             ),
             (Error::Provider("x".into()), 502, "provider_error"),
+            (Error::Busy("x".into()), 503, "busy"),
             (Error::Storage("x".into()), 500, "internal"),
             (Error::Internal("x".into()), 500, "internal"),
         ];

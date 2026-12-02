@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use fastembed::{
@@ -24,11 +25,17 @@ const PROVIDER: &str = "local reranker";
 const MAX_TOKENS: usize = 256;
 /// ONNX Runtime threads for one reranking call, see [`intra_threads`].
 const MAX_THREADS: usize = 8;
+/// How long a call waits for the one model before it gives up with [`Error::Busy`]. Recall gives a
+/// call 2 s in all, and one call of 10 pairs takes 200 to 500 ms by model, so a call that has not
+/// had the model after 1.5 s would most likely time out in inference anyway. At 300 ms, 8 recalls
+/// at once with bge-reranker-v2-m3 skipped 22 of 34 reranks and lost MRR 0.794 to 0.614.
+const QUEUE_WAIT: Duration = Duration::from_millis(1500);
 
 /// Reranks on this machine, with no API key. Nothing loads until `warm_up`, which downloads the
 /// model into the embedder's cache directory on the first start. Until it has loaded, `score`
 /// fails at once instead of waiting for the download. Calls run one at a time on the blocking
-/// pool, all pairs in one batch, on the CPU.
+/// pool, all pairs in one batch, on the CPU. A call that cannot have the model within
+/// [`QUEUE_WAIT`] fails with [`Error::Busy`].
 ///
 /// Like the embedder, it gives `HF_HOME` priority over the cache directory and reads
 /// `HF_ENDPOINT` and `HF_TOKEN` for the download.
@@ -168,9 +175,12 @@ impl Model for TextRerank {
 type Loader<M> = Arc<dyn Fn() -> Result<M> + Send + Sync>;
 
 /// Loads the model when asked and runs one call at a time. Callers queue on the async lock, so
-/// waiting holds neither a runtime thread nor a blocking pool thread.
+/// waiting holds neither a runtime thread nor a blocking pool thread, and give up after
+/// `queue_wait`. A call keeps the lock until its inference ends, even when its caller has stopped
+/// waiting, so the wait is what bounds the queue.
 struct Engine<M> {
     slot: Arc<Mutex<Option<M>>>,
+    queue_wait: Duration,
     /// Set by the first successful `warm_up`. Before that, `score` fails without waiting.
     loaded: AtomicBool,
     load: Loader<M>,
@@ -180,6 +190,7 @@ impl<M: Model> Engine<M> {
     fn new(load: impl Fn() -> Result<M> + Send + Sync + 'static) -> Self {
         Self {
             slot: Arc::new(Mutex::new(None)),
+            queue_wait: QUEUE_WAIT,
             loaded: AtomicBool::new(false),
             load: Arc::new(load),
         }
@@ -211,7 +222,14 @@ impl<M: Model> Engine<M> {
         }
         let query = query.to_owned();
         let texts = statements.to_vec();
-        let mut slot = self.slot.clone().lock_owned().await;
+        let mut slot = tokio::time::timeout(self.queue_wait, self.slot.clone().lock_owned())
+            .await
+            .map_err(|_| {
+                let waited_ms = self.queue_wait.as_millis();
+                Error::Busy(format!(
+                    "{PROVIDER} was still busy after a wait of {waited_ms} ms"
+                ))
+            })?;
         let load = self.load.clone();
         let scores = tokio::task::spawn_blocking(move || {
             // Out of the slot while running: a panic drops the model, and the next call reloads
@@ -304,6 +322,35 @@ mod tests {
         assert!(matches!(error, Error::Provider(m) if m.contains("task failed")));
         assert_eq!(engine.score("q", &strings(&["a"])).await.unwrap(), [1.0]);
         assert_eq!(loads.load(Ordering::SeqCst), 2);
+    }
+
+    /// Sleeps for 200 ms per call, like a real call of 10 pairs.
+    struct SlowModel;
+
+    impl Model for SlowModel {
+        fn score(&mut self, _query: &str, statements: &[String]) -> Result<Vec<f32>> {
+            std::thread::sleep(Duration::from_millis(200));
+            Ok(vec![1.0; statements.len()])
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_call_behind_a_long_queue_is_busy_at_once_and_the_model_stays_usable() {
+        let mut engine = Engine::new(|| Ok(SlowModel));
+        engine.queue_wait = Duration::from_millis(50);
+        let engine = Arc::new(engine);
+        engine.warm_up().await.unwrap();
+        let first = tokio::spawn({
+            let engine = engine.clone();
+            async move { engine.score("q", &strings(&["a"])).await }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let started = std::time::Instant::now();
+        let error = engine.score("q", &strings(&["b"])).await.unwrap_err();
+        assert!(matches!(error, Error::Busy(m) if m.contains("50 ms")));
+        assert!(started.elapsed() < Duration::from_millis(150));
+        assert_eq!(first.await.unwrap().unwrap(), [1.0]);
+        assert_eq!(engine.score("q", &strings(&["c"])).await.unwrap(), [1.0]);
     }
 
     #[test]

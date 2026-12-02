@@ -77,6 +77,7 @@ pub struct Metrics {
     requests: IntCounterVec,
     request_seconds: HistogramVec,
     recall_seconds: Histogram,
+    reranks: IntCounterVec,
 }
 
 impl Metrics {
@@ -97,7 +98,15 @@ impl Metrics {
             "memoryos_recall_duration_seconds",
             "Recall latency, including the query embedding",
         ))?;
+        let reranks = IntCounterVec::new(
+            Opts::new(
+                "memoryos_rerank_total",
+                "Reranker calls by list (facts, pages) and outcome (done, skipped, timed_out, failed)",
+            ),
+            &["list", "outcome"],
+        )?;
         registry.register(Box::new(requests.clone()))?;
+        registry.register(Box::new(reranks.clone()))?;
         registry.register(Box::new(request_seconds.clone()))?;
         registry.register(Box::new(recall_seconds.clone()))?;
         Ok(Self {
@@ -105,6 +114,7 @@ impl Metrics {
             requests,
             request_seconds,
             recall_seconds,
+            reranks,
         })
     }
 
@@ -119,6 +129,10 @@ impl Metrics {
 
     pub fn recall_finished(&self, seconds: f64) {
         self.recall_seconds.observe(seconds);
+    }
+
+    pub fn rerank_finished(&self, list: &str, outcome: &str) {
+        self.reranks.with_label_values(&[list, outcome]).inc();
     }
 
     pub fn render(&self) -> Result<String, String> {
@@ -139,11 +153,13 @@ mod tests {
         let metrics = Metrics::new().expect("metrics");
         metrics.request_finished("GET", "/v1/facts/{id}", 200, 0.01);
         metrics.recall_finished(0.02);
+        metrics.rerank_finished("facts", "skipped");
         let text = metrics.render().expect("render");
         assert!(text.contains(
             r#"memoryos_http_requests_total{method="GET",route="/v1/facts/{id}",status="200"} 1"#
         ));
         assert!(text.contains("memoryos_http_request_duration_seconds_bucket"));
         assert!(text.contains("memoryos_recall_duration_seconds_count 1"));
+        assert!(text.contains(r#"memoryos_rerank_total{list="facts",outcome="skipped"} 1"#));
     }
 }

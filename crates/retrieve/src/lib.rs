@@ -42,6 +42,11 @@ pub const DEFAULT_RERANK_TOP: usize = 10;
 /// A slow reranker must not hold up recall, since the fused order is a usable answer.
 const DEFAULT_RERANK_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Told the list (`facts` or `pages`) and outcome of each reranker call: `done`, `skipped` when
+/// the reranker was busy, `timed_out` or `failed`. Both are from fixed sets, so a metric can use
+/// them as labels.
+pub type RerankObserver = Arc<dyn Fn(&'static str, &'static str) + Send + Sync>;
+
 /// What a ranking is for, which sets its time filter and how the fused list is finished.
 #[derive(Debug, Clone, Copy)]
 enum Purpose<'a> {
@@ -139,6 +144,12 @@ impl Retriever {
     /// How long to wait for the reranker before keeping the fused order. Defaults to 2 seconds.
     pub fn with_rerank_timeout(mut self, timeout: Duration) -> Self {
         self.rerank.timeout = timeout;
+        self
+    }
+
+    /// Calls `observer` with the outcome of every reranker call.
+    pub fn with_rerank_observer(mut self, observer: RerankObserver) -> Self {
+        self.rerank.observer = Some(observer);
         self
     }
 
@@ -442,6 +453,7 @@ struct Rerank {
     reranker: Option<Arc<dyn Reranker>>,
     top: usize,
     timeout: Duration,
+    observer: Option<RerankObserver>,
 }
 
 impl Default for Rerank {
@@ -450,6 +462,7 @@ impl Default for Rerank {
             reranker: None,
             top: DEFAULT_RERANK_TOP,
             timeout: DEFAULT_RERANK_TIMEOUT,
+            observer: None,
         }
     }
 }
@@ -515,8 +528,9 @@ impl Rerank {
         (facts, sections)
     }
 
-    /// One reranker call with the timeout. `None`, after a warning, on failure, timeout or a wrong
-    /// number of scores.
+    /// One reranker call with the timeout. `None` on failure, timeout, a wrong number of scores or
+    /// a busy reranker, after a warning for all but the last: busy is expected under load and is
+    /// counted by the observer instead.
     async fn score(
         &self,
         reranker: &Arc<dyn Reranker>,
@@ -526,8 +540,21 @@ impl Rerank {
     ) -> Option<Vec<f32>> {
         let expected = statements.len();
         let scored = tokio::time::timeout(self.timeout, reranker.score(query, statements)).await;
+        let (outcome, scores) = Self::judge(scored, expected, list, self.timeout);
+        if let Some(observer) = &self.observer {
+            observer(list, outcome);
+        }
+        scores
+    }
+
+    fn judge(
+        scored: std::result::Result<Result<Vec<f32>>, tokio::time::error::Elapsed>,
+        expected: usize,
+        list: &'static str,
+        timeout: Duration,
+    ) -> (&'static str, Option<Vec<f32>>) {
         match scored {
-            Ok(Ok(scores)) if scores.len() == expected => Some(scores),
+            Ok(Ok(scores)) if scores.len() == expected => ("done", Some(scores)),
             Ok(Ok(scores)) => {
                 let returned = scores.len();
                 tracing::warn!(
@@ -536,21 +563,25 @@ impl Rerank {
                     list,
                     "reranker returned the wrong number of scores, keeping the fused order"
                 );
-                None
+                ("failed", None)
+            }
+            Ok(Err(Error::Busy(_))) => {
+                tracing::debug!(list, "reranker busy, keeping the fused order");
+                ("skipped", None)
             }
             Ok(Err(error)) => {
                 let kind = fusion::error_kind(&error);
                 tracing::warn!(kind, list, "reranking failed, keeping the fused order");
-                None
+                ("failed", None)
             }
             Err(_) => {
-                let timeout_ms = self.timeout.as_millis() as u64;
+                let timeout_ms = timeout.as_millis() as u64;
                 tracing::warn!(
                     timeout_ms,
                     list,
                     "reranking timed out, keeping the fused order"
                 );
-                None
+                ("timed_out", None)
             }
         }
     }
@@ -726,6 +757,7 @@ mod tests {
         struct FakeReranker {
             delay: Duration,
             fail: bool,
+            busy: bool,
             short: bool,
             seen: Mutex<Vec<String>>,
             batches: Mutex<Vec<usize>>,
@@ -736,6 +768,7 @@ mod tests {
                 Self {
                     delay: Duration::ZERO,
                     fail: false,
+                    busy: false,
                     short: false,
                     seen: Mutex::new(Vec::new()),
                     batches: Mutex::new(Vec::new()),
@@ -762,6 +795,9 @@ mod tests {
                 tokio::time::sleep(self.delay).await;
                 if self.fail {
                     return Err(Error::Provider("model is not loaded yet".into()));
+                }
+                if self.busy {
+                    return Err(Error::Busy("scoring another call".into()));
                 }
                 let mut scores: Vec<f32> = statements
                     .iter()
@@ -822,6 +858,56 @@ mod tests {
                 reranker: reranker.map(|r| r as Arc<dyn Reranker>),
                 top,
                 timeout: Duration::from_millis(100),
+                observer: None,
+            }
+        }
+
+        #[tokio::test]
+        async fn every_call_reports_its_outcome_and_busy_keeps_the_fused_order() {
+            let facts = facts(&[0.1, 0.9, 0.5]);
+            let cases = [
+                (FakeReranker::new(), "done"),
+                (
+                    FakeReranker {
+                        busy: true,
+                        ..FakeReranker::new()
+                    },
+                    "skipped",
+                ),
+                (
+                    FakeReranker {
+                        delay: Duration::from_secs(5),
+                        ..FakeReranker::new()
+                    },
+                    "timed_out",
+                ),
+                (
+                    FakeReranker {
+                        fail: true,
+                        ..FakeReranker::new()
+                    },
+                    "failed",
+                ),
+                (
+                    FakeReranker {
+                        short: true,
+                        ..FakeReranker::new()
+                    },
+                    "failed",
+                ),
+            ];
+            for (reranker, expected) in cases {
+                let seen = Arc::new(Mutex::new(Vec::new()));
+                let sink = seen.clone();
+                let mut rerank = step(Some(Arc::new(reranker)), 20);
+                rerank.observer = Some(Arc::new(move |list, outcome| {
+                    sink.lock().expect("lock").push((list, outcome));
+                }));
+                let out = rerank.apply("q", ranked(&facts), 10).await;
+                assert_eq!(*seen.lock().expect("lock"), [("facts", expected)]);
+                if expected != "done" {
+                    assert_eq!(order(&out), [0, 1, 2]);
+                }
             }
         }
 

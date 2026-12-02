@@ -191,6 +191,7 @@ pub(crate) fn error_kind(error: &Error) -> &'static str {
         Error::VersionConflict { .. } => "version_conflict",
         Error::BlockTooLarge { .. } => "block_too_large",
         Error::Provider(_) => "provider",
+        Error::Busy(_) => "busy",
         Error::Storage(_) => "storage",
         Error::Internal(_) => "internal",
     }

@@ -294,3 +294,30 @@ retry that began at 18:22 UTC reached `ready` at 18:42 UTC with no intervention,
 `/readyz` kept reporting `"embedder":"failed"` during that successful retry, while logs said `the first
 embed call has not returned, the model may still be downloading`. Timings from inside the outage are
 not used here.
+
+## Reranker queue (issue #18)
+
+Date: 2026-12-02. Branch `fix/rerank-queue` against `main` at `c415c81`. Server: `memoryos serve` in
+release mode, SQLite in a temp directory, real embedder, `MEMORYOS_RERANK_TOP` 10,
+`MEMORYOS_RATE_LIMIT_RPS` 1000. Machine: Apple M1 Pro, 10 cores, 16 GiB, macOS 27.0.1, client and
+server on the same machine. `memoryos-eval --suite recall,pages --latency-calls 200`. The rerank
+counts come from `memoryos_rerank_total` and include the pages suite's own recalls.
+
+With `bge-reranker-v2-m3`:
+
+| Server | Concurrency | Recall pass | MRR | recall@5 | Facts reranks skipped | Pages pass | Timeout warnings |
+|---|---|---|---|---|---|---|---|
+| `main` | 8 | 28 of 34 | 0.794 | 0.824 | not counted | 74 of 80 | 1 |
+| `main` | 1 | 28 of 34 | 0.794 | 0.824 | not counted | 74 of 80 | 0 |
+| queue wait 300 ms | 8 | 26 of 34 | 0.614 | 0.765 | 22 of 34 | 73 of 80 | 0 |
+| queue wait 300 ms | 1 | 28 of 34 | 0.794 | 0.824 | 0 of 34 | 74 of 80 | 0 |
+| queue wait 1.5 s | 8 | 28 of 34 | 0.794 | 0.824 | 0 of 34 | 74 of 80 | 0 |
+| queue wait 1.5 s | 1 | 28 of 34 | 0.794 | 0.824 | 0 of 34 | 74 of 80 | 0 |
+
+At 1.5 s the pages suite skipped 9 of 1,029 reranker calls at concurrency 8 and none at 1.
+
+The 42 to 53 timeouts per minute recorded on 2026-11-14 did not come back on `main` here: 1 timeout
+at concurrency 8. A wait of 300 ms skipped most reranks under that load and cost quality, so the wait
+is 1.5 s, which leaves about one call's inference inside the 2 s timeout. With `bge-reranker-base`
+(the model this Mac's `server.env` names), `main` logged no timeouts at concurrency 8, and 300 ms
+skipped 3 of 34 facts reranks with recall@5 unchanged at 0.824.

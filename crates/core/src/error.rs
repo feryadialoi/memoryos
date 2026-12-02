@@ -17,6 +17,10 @@ pub enum Error {
     BlockTooLarge { len: usize, max: usize },
     #[error("embedder error: {0}")]
     Provider(String),
+    /// A shared resource, such as the one reranker model, was taken for longer than the caller
+    /// will wait. Nothing failed: trying again later can succeed.
+    #[error("busy: {0}")]
+    Busy(String),
     #[error("storage error: {0}")]
     Storage(String),
     #[error("internal error: {0}")]
