@@ -704,11 +704,25 @@ fn page_recall_stub(
     })
 }
 
+/// `GET /metrics` with rerank counters that never change, so each suite reports zero reranks.
+fn metrics_stub() -> Value {
+    json!({
+        "priority": DEFAULT_PRIORITY,
+        "request": { "method": "GET", "urlPath": "/metrics" },
+        "response": {
+            "status": 200,
+            "body": "memoryos_rerank_total{list=\"facts\",outcome=\"done\"} 3\n\
+                     memoryos_rerank_total{list=\"facts\",outcome=\"skipped\"} 1\n",
+            "headers": { "Content-Type": "text/plain" },
+        },
+    })
+}
+
 /// Stubs under which every pages case passes: pages are found at their sections, facts do not
 /// change with page_limit, and the held edit shows only once approved.
 fn healthy_pages_server(ids: &mut Ids) -> Vec<Value> {
     let data = dataset::load_pages().expect("pages data");
-    let mut stubs = Vec::new();
+    let mut stubs = vec![metrics_stub()];
     for page in &data.pages {
         stubs.push(json!({
             "priority": DEFAULT_PRIORITY,
@@ -1458,6 +1472,9 @@ async fn a_correct_server_passes_the_pages_suite() {
     assert_eq!(pages["metrics"]["facts_unchanged_rate"], json!(1.0));
     assert_eq!(pages["metrics"]["quarantine_leaks"], json!(0));
     assert!(pages["metrics"].get("latency_calls").is_none());
+    // The counters did not move during the suite.
+    assert_eq!(pages["metrics"]["rerank_done"], json!(0));
+    assert_eq!(pages["metrics"]["rerank_skipped"], json!(0));
     // Every request matched a stub, so each carried the key and body shape the stub requires.
     let unmatched = wiremock.unmatched().await;
     assert!(unmatched.is_empty(), "{unmatched:#?}");
