@@ -840,6 +840,10 @@ fn on_path(env: Env<'_>) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("memoryos").is_file()))
 }
 
+/// A local server on a Postgres that `setup` did not create keeps its database.
+const POSTGRES_KEPT: &str =
+    "The Postgres database in DATABASE_URL is not touched: setup did not create it.";
+
 /// The agents `setup --global` can configure. Pi has no global configuration from `setup`.
 const GLOBAL_AGENTS: [Agent; 4] = [Agent::ClaudeCode, Agent::Opencode, Agent::Codex, Agent::Agy];
 
@@ -868,6 +872,10 @@ fn uninstall(
         plans.extend(install::plan_uninstall(agent, global, project, env)?);
     }
     let local_database = local_sqlite_file(env)?;
+    // A local server on a Postgres that `setup` did not create: its database is never deleted.
+    let external_postgres = local_database.is_none()
+        && setting(&settings::read(&server_env(env)?)?, "DATABASE_URL")
+            .is_some_and(|url| url.starts_with("postgres"));
     let settings = Settings::load(env)?;
     if delete_data && settings.is_some() {
         // Docker being down must not leave half of this done.
@@ -913,13 +921,16 @@ fn uninstall(
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(|e| format!("cannot remove {}: {e}", dir.display()))?;
     }
-    if settings.is_some() || local_database.is_none() {
+    if settings.is_some() {
         lines.push(format!(
             "Deleted the database, the model cache, the credentials and {}. The image is kept.",
             dir.display()
         ));
     } else {
         lines.push(format!("Deleted the credentials and {}.", dir.display()));
+    }
+    if external_postgres {
+        lines.push(POSTGRES_KEPT.to_owned());
     }
     Ok(lines.join("\n"))
 }
@@ -1093,10 +1104,7 @@ fn uninstall_all(
             lines.push(format!("The model cache {custom} you chose is kept."));
         }
         if external_postgres {
-            lines.push(
-                "The Postgres database in DATABASE_URL is not touched: setup did not create it."
-                    .to_owned(),
-            );
+            lines.push(POSTGRES_KEPT.to_owned());
         }
     } else {
         lines.push(format!(
@@ -1680,6 +1688,32 @@ mod tests {
         .expect("uninstall");
 
         assert_eq!(stack.count("destroy"), 1);
+        assert!(!sandbox.dir().exists());
+    }
+
+    #[test]
+    fn delete_data_never_claims_to_delete_a_postgres_it_did_not_create() {
+        let sandbox = Sandbox::new();
+        fs::create_dir_all(sandbox.dir()).expect("dir");
+        fs::write(
+            sandbox.dir().join("server.env"),
+            "DATABASE_URL=postgres://me@localhost:6432/memoryos\n",
+        )
+        .expect("env");
+
+        let report = uninstall(
+            &sandbox.env(),
+            &FakeStack::default(),
+            &FakeLocal::default(),
+            None,
+            true,
+            true,
+            &sandbox.project,
+        )
+        .expect("uninstall");
+
+        assert!(!report.contains("Deleted the database"), "{report}");
+        assert!(report.contains("DATABASE_URL is not touched"), "{report}");
         assert!(!sandbox.dir().exists());
     }
 
