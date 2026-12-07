@@ -10,7 +10,7 @@
 ![SQLite + sqlite-vec](https://img.shields.io/badge/sqlite-sqlite--vec-003b57?logo=sqlite&logoColor=white)
 ![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)
 
-[Why MemoryOS](#-why-memoryos) · [Quickstart](#-quickstart) · [How it works](#-how-it-works) · [Security](#-security) · [Agent hooks](#-agent-hooks) · [Roadmap](#-roadmap) · [Docs](#-documentation)
+[Why MemoryOS](#-why-memoryos) · [Quickstart](#-quickstart) · [How it works](#-how-it-works) · [Reranker](#-reranker) · [Security](#-security) · [Agent hooks](#-agent-hooks) · [Roadmap](#-roadmap) · [Docs](#-documentation)
 
 </div>
 
@@ -116,15 +116,7 @@ unchanged. The Docker containers are stopped and their volumes kept as they were
 nothing saved after it goes back to Docker.
 
 The local server reads its settings from `~/.config/memoryos/server.env`. To choose the reranking
-model there, compare them on this machine first, then switch:
-
-```bash
-memoryos reranker bench                    # right-fact-first score and speed of every model
-memoryos reranker use bge-reranker-base    # saves to server.env and restarts the server
-memoryos reranker status                   # settings, and the model the running server uses
-```
-
-`memoryos reranker top 5` reranks fewer facts per recall, and `memoryos reranker use off` turns it off.
+model, see [Reranker](#-reranker).
 
 | | |
 |---|---|
@@ -331,6 +323,105 @@ disagree:
 - **Blocks:** versioned working notes that an agent edits directly.
 - **Pages:** versioned markdown knowledge, such as runbooks, searched by section.
 - **Insights:** what facts mean together, written by the agent, citing those facts.
+
+## 🎯 Reranker
+
+Recall first finds candidate facts with vector, text and graph search and fuses the three lists. A
+reranker then reads each candidate together with the question and puts the one that actually answers
+it first. It is a small cross-encoder model that runs on the CPU inside the server, with no API call
+and no key.
+
+```mermaid
+flowchart LR
+    Q[Question] --> F[Vector + text + graph,<br/>fused]
+    F -->|top min of limit x 2 and MEMORYOS_RERANK_TOP| X[Reranker<br/>question, fact pairs]
+    X --> O[Reordered facts]
+    F -.->|off, loading, busy or over 2 s| O
+```
+
+- It reorders only the first `min(limit * 2, MEMORYOS_RERANK_TOP)` facts (10 by default). Facts past
+  that keep their fused order behind them.
+- Page sections get a second, separate call, so long sections never slow the facts' call.
+- It never blocks recall. While the model loads, when it is off or fails, when it waits more than
+  1.5 s for its turn, or when a call takes over 2 s, recall returns the fused order instead.
+- It never stops the server from starting: the model loads after the embedder, in the background.
+
+### Supported models
+
+Each model is the int8 ONNX export, pinned to one Hugging Face revision, so every machine downloads
+the same files. Only these names are accepted; no setting takes a URL.
+
+| Model | Download | Languages | Bench (15 questions) | Median | Max | Load |
+|---|---|---|---|---|---|---|
+| `bge-reranker-v2-m3` | 571 MB | multilingual | 15/15 | 146 ms | 325 ms | 1.7 s |
+| `bge-reranker-base` | 279 MB | English, Chinese | 15/15 | 48 ms | 54 ms | 0.8 s |
+| `jina-reranker-v1-turbo-en` | 38 MB | English | 13/15 | 12 ms | 15 ms | 0.1 s |
+| `ms-marco-minilm-l6` | 23 MB | English | 12/15 | 10 ms | 13 ms | 0.0 s |
+| `off` | | | | | | |
+
+Measured with `memoryos reranker bench` on an Apple M1 Pro (10 cores) on 2026-12-07. Speed and score
+depend on the machine, so run the bench on yours before choosing. The bench mixes English and Chinese
+questions: the two English-only models miss the Chinese ones.
+
+Which one to pick:
+
+| Situation | Model |
+|---|---|
+| Memories in many languages, memory to spare | `bge-reranker-v2-m3`, the server default. It holds about 1.3 GiB of memory |
+| English and Chinese, a laptop | `bge-reranker-base`, what the one-line installer sets |
+| English only, a small VPS | `jina-reranker-v1-turbo-en` |
+| Tightest memory | `ms-marco-minilm-l6`, or `off` |
+
+### Install and switch
+
+The model downloads on first use into the model cache (`MEMORYOS_MODEL_CACHE`, by default
+`memoryos/models` in the user cache directory, such as `~/Library/Caches` on macOS). There is nothing
+to install by hand: choosing a model downloads it.
+
+On a local install (the one-line installer or `setup --local`):
+
+```bash
+memoryos reranker list                     # the models this version accepts, with size and languages
+memoryos reranker bench                    # score and speed of every model on this machine
+memoryos reranker bench bge-reranker-base  # or only the ones you name
+memoryos reranker use bge-reranker-base    # saves to server.env and restarts the server
+memoryos reranker status                   # the saved settings, and the model the running server uses
+memoryos reranker top 5                    # rerank fewer facts per recall, faster
+memoryos reranker use off                  # turn it off; recall keeps the fused order
+```
+
+`use` and `top` take `--no-restart` to only save the setting. `bench` downloads models that are not
+cached yet and loads one at a time, so it never holds two in memory.
+
+On a Docker install, pass the setting to Compose (not run live; the Compose file reads these three
+variables):
+
+```bash
+MEMORYOS_RERANK_MODEL=bge-reranker-base docker compose -p memoryos \
+  -f ~/.config/memoryos/docker-compose.yml --env-file ~/.config/memoryos/.env up -d
+```
+
+Running `memoryos setup` again starts the stack without it, so set the variable again after that.
+
+### Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MEMORYOS_RERANKER` | `local` | `local` or `off` |
+| `MEMORYOS_RERANK_MODEL` | `bge-reranker-v2-m3` | One of the names above. The one-line installer writes `bge-reranker-base` |
+| `MEMORYOS_RERANK_TOP` | `10` | Most facts one recall reranks, as `min(limit * 2, this)`. Below 2 nothing is reranked |
+| `MEMORYOS_MODEL_CACHE` | user cache directory | Where the embedder's and reranker's models are kept |
+
+### Is it working?
+
+- `memoryos reranker status` ends with the running server's model and state: `loading`, `ready`,
+  `failed` or `off`. `/readyz` reports the same as `reranker`, without letting it change readiness.
+- `/metrics` counts every call in `memoryos_rerank_total` by list (`facts`, `pages`) and outcome:
+  `done`, `skipped` (busy past 1.5 s), `timed_out` (over 2 s) or `failed`. Many `skipped` or
+  `timed_out` means the model is too slow for the load: pick a faster one or lower `top`.
+
+The full recall order is in [SPEC section 7](docs/SPEC.md), and load measurements in
+[eval results](docs/eval-results.md).
 
 ## 🛡️ Security
 
