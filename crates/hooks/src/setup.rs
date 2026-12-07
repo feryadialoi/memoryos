@@ -16,8 +16,8 @@ use serde_json::json;
 use crate::config::{self, process_env, Env};
 use crate::credentials::{self, Credentials};
 use crate::install::{self, Agent};
-use crate::settings;
-use crate::SetupArgs;
+use crate::{reflect, settings};
+use crate::{SetupArgs, UninstallArgs};
 
 const COMPOSE_FILE: &str = include_str!("../../../deploy/docker-compose.yml");
 const DEFAULT_PROJECT: &str = "memoryos";
@@ -241,6 +241,8 @@ trait Stack {
     fn key_works(&self, url: &str, key: &str) -> Result<bool, String>;
     /// Stops the containers and removes their volumes and the Postgres files.
     fn destroy(&self, settings: &Settings) -> Result<(), String>;
+    /// Stops and removes the containers. The volumes and the Postgres files stay.
+    fn stop(&self, settings: &Settings) -> Result<(), String>;
 }
 
 struct Docker;
@@ -450,6 +452,13 @@ impl Stack for Docker {
         Self::run(
             Self::compose(settings, &["down", "-v"]),
             "removing the containers and volumes",
+        )
+    }
+
+    fn stop(&self, settings: &Settings) -> Result<(), String> {
+        Self::run(
+            Self::compose(settings, &["down"]),
+            "stopping the containers",
         )
     }
 }
@@ -831,6 +840,9 @@ fn on_path(env: Env<'_>) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("memoryos").is_file()))
 }
 
+/// The agents `setup --global` can configure. Pi has no global configuration from `setup`.
+const GLOBAL_AGENTS: [Agent; 4] = [Agent::ClaudeCode, Agent::Opencode, Agent::Codex, Agent::Agy];
+
 fn uninstall(
     env: Env<'_>,
     stack: &dyn Stack,
@@ -842,8 +854,7 @@ fn uninstall(
 ) -> Result<String, String> {
     let agents = match agent {
         Some(agent) => vec![agent],
-        // Pi has no global configuration from `setup`.
-        None if global => vec![Agent::ClaudeCode, Agent::Opencode, Agent::Codex, Agent::Agy],
+        None if global => GLOBAL_AGENTS.to_vec(),
         None => vec![
             Agent::ClaudeCode,
             Agent::Opencode,
@@ -892,14 +903,7 @@ fn uninstall(
     }
     if let Some(database) = &local_database {
         local.run(&["stop"], "stopping the local server")?;
-        for suffix in ["", "-wal", "-shm"] {
-            let path = PathBuf::from(format!("{}{suffix}", database.display()));
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("cannot remove {}: {error}", path.display())),
-            }
-        }
+        remove_sqlite_files(database)?;
         lines.push(format!(
             "Deleted the local database {}. The models stay in the user cache directory, under \
              memoryos/models.",
@@ -920,6 +924,251 @@ fn uninstall(
     Ok(lines.join("\n"))
 }
 
+// ---- memoryos uninstall ------------------------------------------------------------------------
+
+pub fn run_uninstall_all(args: &UninstallArgs) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
+    let report = uninstall_all(
+        &process_env,
+        &Docker,
+        &LocalServer::new()?,
+        &mut reflect::run_command,
+        &exe,
+        args.delete_data,
+        args.dry_run,
+    )?;
+    println!("{report}");
+    Ok(())
+}
+
+/// Hooks installed in one project's folder cannot be found from here.
+const PROJECT_HOOKS_NOTE: &str = "Hooks set up for a single project (`setup` without `--global`) \
+     are not found from here. Remove them in that project with `memoryos hook uninstall --agent \
+     <agent>` before this, or delete the memoryos entries by hand.";
+
+/// Everything the installer added: the global hooks and MCP of every agent, the nightly reflect,
+/// the running server and this program. Data and credentials stay unless `delete_data`.
+/// `system` runs launchctl or systemctl, `exe` is this program.
+fn uninstall_all(
+    env: Env<'_>,
+    stack: &dyn Stack,
+    local: &dyn Local,
+    system: &mut dyn FnMut(&[String]) -> Result<(), String>,
+    exe: &Path,
+    delete_data: bool,
+    dry_run: bool,
+) -> Result<String, String> {
+    let home = config::home(env)?;
+    let mut plans = Vec::new();
+    for agent in GLOBAL_AGENTS {
+        plans.extend(install::plan_uninstall(agent, true, &home, env)?);
+    }
+    let schedule = reflect::schedule_files(env)?;
+    let docker = Settings::load(env)?;
+    let server_lines = settings::read(&server_env(env)?)?;
+    let local_server = !server_lines.is_empty();
+    let local_database = local_sqlite_file(env)?;
+    let dir = config::memoryos_dir(env)?;
+    let data_dir = local_data_dir(env)?;
+    let state = config::state_home(env)?;
+    // A cache the user chose may hold more than ours, so only the default one is deleted.
+    let custom_models = setting(&server_lines, "MEMORYOS_MODEL_CACHE")
+        .or_else(|| env("MEMORYOS_MODEL_CACHE"))
+        .filter(|value| !value.is_empty());
+    let models = if local_server && custom_models.is_none() {
+        Some(user_cache_dir(env)?.join("memoryos").join("models"))
+    } else {
+        None
+    };
+    let external_postgres = local_server && local_database.is_none();
+    let binary = installed_binary(env, exe)?;
+
+    if dry_run {
+        let mut lines = vec![install::apply(&plans, true)?];
+        for path in &schedule {
+            lines.push(format!(
+                "would remove the nightly reflect {}",
+                path.display()
+            ));
+        }
+        if let Some(docker) = &docker {
+            lines.push(if delete_data {
+                format!(
+                    "would remove the containers of Compose project {}, their volumes and the \
+                     Postgres files",
+                    docker.project
+                )
+            } else {
+                format!(
+                    "would stop the containers of Compose project {}",
+                    docker.project
+                )
+            });
+        }
+        if local_server {
+            lines.push("would stop the local server".to_owned());
+        }
+        if delete_data {
+            let mut doomed = vec![&dir, &data_dir, &state];
+            doomed.extend(models.as_ref());
+            for path in doomed.into_iter().filter(|path| path.exists()) {
+                lines.push(format!("would delete {}", path.display()));
+            }
+            if let Some(database) = &local_database {
+                lines.push(format!("would delete {}", database.display()));
+            }
+        } else {
+            lines.push(format!(
+                "would keep data and credentials in {}",
+                dir.display()
+            ));
+        }
+        lines.push(match &binary {
+            Some(path) => format!("would remove {}", path.display()),
+            None => format!(
+                "would keep {}, which install.sh did not put there",
+                exe.display()
+            ),
+        });
+        lines.push(PROJECT_HOOKS_NOTE.to_owned());
+        return Ok(lines.join("\n"));
+    }
+
+    if delete_data && docker.is_some() {
+        // Docker being down must not leave half of this done.
+        stack.check()?;
+    }
+    let mut lines = vec![install::apply(&plans, false)?];
+    if !schedule.is_empty() {
+        lines.push(reflect::remove_schedule(env, system)?);
+    }
+    if let Some(docker) = &docker {
+        if delete_data {
+            stack.destroy(docker)?;
+            lines.push(format!(
+                "Removed the containers of Compose project {}, their volumes and the Postgres \
+                 files. The image is kept.",
+                docker.project
+            ));
+        } else {
+            // A stack left from an earlier install, with Docker not running, has nothing to stop,
+            // and the hooks are already gone: a failure here must not stop the rest.
+            lines.push(match stack.stop(docker) {
+                Ok(()) => format!(
+                    "Stopped the containers of Compose project {}.",
+                    docker.project
+                ),
+                Err(error) => format!(
+                    "Could not stop the containers of Compose project {}: {error}",
+                    docker.project
+                ),
+            });
+        }
+    }
+    if local_server {
+        local.run(&["stop"], "stopping the local server")?;
+        lines.push("Stopped the local server.".to_owned());
+    }
+    if delete_data {
+        if let Some(database) = &local_database {
+            remove_sqlite_files(database)?;
+            lines.push(format!("Deleted the database {}.", database.display()));
+        }
+        let mut doomed = vec![&dir, &data_dir, &state];
+        doomed.extend(models.as_ref());
+        for path in doomed {
+            if path.exists() {
+                fs::remove_dir_all(path)
+                    .map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                lines.push(format!("Deleted {}.", path.display()));
+            }
+        }
+        if let Some(models) = &models {
+            // The `memoryos` cache folder, once the models were all it held.
+            if let Some(parent) = models.parent() {
+                let _ = fs::remove_dir(parent);
+            }
+        }
+        if let Some(custom) = &custom_models {
+            lines.push(format!("The model cache {custom} you chose is kept."));
+        }
+        if external_postgres {
+            lines.push(
+                "The Postgres database in DATABASE_URL is not touched: setup did not create it."
+                    .to_owned(),
+            );
+        }
+    } else {
+        lines.push(format!(
+            "Data and credentials are kept in {}. Delete them with: memoryos uninstall \
+             --delete-data (before this program is gone), or remove that folder.",
+            dir.display()
+        ));
+    }
+    match &binary {
+        Some(path) => {
+            remove_file_if_there(path)?;
+            lines.push(format!("Removed {}.", path.display()));
+        }
+        None => lines.push(format!(
+            "{} was not put there by install.sh, so it is kept.",
+            exe.display()
+        )),
+    }
+    let cargo = home.join(".cargo").join("bin").join("memoryos");
+    if cargo.exists() && binary.as_deref() != Some(cargo.as_path()) {
+        lines.push(format!(
+            "Another memoryos is at {}. Remove it too.",
+            cargo.display()
+        ));
+    }
+    lines.push(PROJECT_HOOKS_NOTE.to_owned());
+    Ok(lines.join("\n"))
+}
+
+/// `exe` when it is the program install.sh installed: `memoryos` in `MEMORYOS_BIN_DIR`, or in
+/// `~/.local/bin`.
+fn installed_binary(env: Env<'_>, exe: &Path) -> Result<Option<PathBuf>, String> {
+    let dir = match env("MEMORYOS_BIN_DIR").filter(|value| !value.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => config::home(env)?.join(".local").join("bin"),
+    };
+    let installed = dir.join("memoryos");
+    let same = match (fs::canonicalize(&installed), fs::canonicalize(exe)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    Ok(same.then_some(installed))
+}
+
+/// Where the local server's models are cached by default, as `dirs::cache_dir` finds it.
+fn user_cache_dir(env: Env<'_>) -> Result<PathBuf, String> {
+    let home = config::home(env)?;
+    if cfg!(target_os = "macos") {
+        return Ok(home.join("Library").join("Caches"));
+    }
+    Ok(match env("XDG_CACHE_HOME").map(PathBuf::from) {
+        Some(path) if path.is_absolute() => path,
+        _ => home.join(".cache"),
+    })
+}
+
+/// A SQLite database and its write-ahead log files.
+fn remove_sqlite_files(database: &Path) -> Result<(), String> {
+    for suffix in ["", "-wal", "-shm"] {
+        remove_file_if_there(&PathBuf::from(format!("{}{suffix}", database.display())))?;
+    }
+    Ok(())
+}
+
+fn remove_file_if_there(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("cannot remove {}: {error}", path.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -933,6 +1182,7 @@ mod tests {
         issued: RefCell<Vec<String>>,
         revoked: RefCell<Vec<String>>,
         docker_down: bool,
+        stop_fails: bool,
     }
 
     impl FakeStack {
@@ -973,6 +1223,14 @@ mod tests {
 
         fn destroy(&self, _settings: &Settings) -> Result<(), String> {
             self.calls.borrow_mut().push("destroy".to_owned());
+            Ok(())
+        }
+
+        fn stop(&self, _settings: &Settings) -> Result<(), String> {
+            self.calls.borrow_mut().push("stop".to_owned());
+            if self.stop_fails {
+                return Err("Docker is not running.".to_owned());
+            }
             Ok(())
         }
     }
@@ -1481,5 +1739,203 @@ mod tests {
         for word in ["ANTHROPIC", "OPENAI", "worker"] {
             assert!(!COMPOSE_FILE.contains(word), "{word}");
         }
+    }
+
+    // ---- memoryos uninstall ----
+
+    /// A local SQLite install set up globally for Claude Code, with a nightly reflect, a model cache,
+    /// hook state and the program in `~/.local/bin`. Returns the program's path.
+    fn installed_locally(sandbox: &Sandbox, local: &FakeLocal) -> PathBuf {
+        setup_local(
+            &sandbox.env(),
+            local,
+            Agent::ClaudeCode,
+            true,
+            &sandbox.project,
+        )
+        .expect("setup");
+        fs::write(sandbox.home.join(".local/share/memoryos/memoryos.db"), "db").expect("db");
+        let schedule = if cfg!(target_os = "macos") {
+            sandbox
+                .home
+                .join("Library/LaunchAgents/memoryos.reflect.plist")
+        } else {
+            sandbox
+                .home
+                .join(".config/systemd/user/memoryos-reflect.timer")
+        };
+        fs::create_dir_all(schedule.parent().expect("parent")).expect("dir");
+        fs::write(&schedule, "job").expect("job");
+        let models = user_cache_dir(&sandbox.env())
+            .expect("cache")
+            .join("memoryos/models");
+        fs::create_dir_all(&models).expect("models");
+        let state = sandbox.home.join(".local/state/memoryos/hook-turns");
+        fs::create_dir_all(&state).expect("state");
+        let exe = sandbox.home.join(".local/bin/memoryos");
+        fs::create_dir_all(exe.parent().expect("parent")).expect("bin");
+        fs::write(&exe, "binary").expect("exe");
+        exe
+    }
+
+    fn uninstall_all_in(
+        sandbox: &Sandbox,
+        stack: &FakeStack,
+        local: &FakeLocal,
+        exe: &Path,
+        delete_data: bool,
+        dry_run: bool,
+    ) -> (String, Vec<Vec<String>>) {
+        let mut ran = Vec::new();
+        let mut system = |command: &[String]| {
+            ran.push(command.to_vec());
+            Ok(())
+        };
+        let report = uninstall_all(
+            &sandbox.env(),
+            stack,
+            local,
+            &mut system,
+            exe,
+            delete_data,
+            dry_run,
+        )
+        .expect("uninstall");
+        (report, ran)
+    }
+
+    #[test]
+    fn uninstall_removes_hooks_schedule_server_and_program_but_keeps_data() {
+        let sandbox = Sandbox::new();
+        let local = FakeLocal::default();
+        let exe = installed_locally(&sandbox, &local);
+        let settings = sandbox.home.join(".claude/settings.json");
+        assert!(fs::read_to_string(&settings)
+            .expect("settings")
+            .contains("memoryos hook"));
+
+        let (report, ran) =
+            uninstall_all_in(&sandbox, &FakeStack::default(), &local, &exe, false, false);
+
+        let left = fs::read_to_string(&settings).unwrap_or_default();
+        assert!(!left.contains("memoryos hook"), "{left}");
+        assert!(
+            !sandbox.home.join(".claude.json").exists()
+                || !fs::read_to_string(sandbox.home.join(".claude.json"))
+                    .expect("mcp")
+                    .contains("memoryos")
+        );
+        assert!(reflect::schedule_files(&sandbox.env())
+            .expect("files")
+            .is_empty());
+        assert!(!ran.is_empty(), "the job is unloaded");
+        assert_eq!(
+            local.calls.borrow().last().map(String::as_str),
+            Some("stop")
+        );
+        assert!(!exe.exists());
+        assert!(sandbox.dir().join("credentials.json").exists());
+        assert!(sandbox
+            .home
+            .join(".local/share/memoryos/memoryos.db")
+            .exists());
+        assert!(sandbox.home.join(".local/state/memoryos").exists());
+        assert!(report.contains("--delete-data"), "{report}");
+    }
+
+    #[test]
+    fn uninstall_with_delete_data_also_deletes_database_credentials_models_and_state() {
+        let sandbox = Sandbox::new();
+        let local = FakeLocal::default();
+        let exe = installed_locally(&sandbox, &local);
+
+        let (report, _) =
+            uninstall_all_in(&sandbox, &FakeStack::default(), &local, &exe, true, false);
+
+        assert!(!sandbox.dir().exists());
+        assert!(!sandbox.home.join(".local/share/memoryos").exists());
+        assert!(!sandbox.home.join(".local/state/memoryos").exists());
+        let cache = user_cache_dir(&sandbox.env()).expect("cache");
+        assert!(!cache.join("memoryos").exists());
+        assert!(!exe.exists());
+        assert!(!report.contains("DATABASE_URL"), "{report}");
+    }
+
+    #[test]
+    fn uninstall_dry_run_changes_nothing() {
+        let sandbox = Sandbox::new();
+        let local = FakeLocal::default();
+        let exe = installed_locally(&sandbox, &local);
+        let calls = local.calls.borrow().len();
+
+        let (report, ran) =
+            uninstall_all_in(&sandbox, &FakeStack::default(), &local, &exe, true, true);
+
+        assert!(ran.is_empty());
+        assert_eq!(local.calls.borrow().len(), calls);
+        assert!(exe.exists());
+        assert!(sandbox.dir().join("credentials.json").exists());
+        assert!(!reflect::schedule_files(&sandbox.env())
+            .expect("files")
+            .is_empty());
+        assert!(report.contains("would remove"), "{report}");
+        assert!(report.contains("would stop the local server"), "{report}");
+    }
+
+    #[test]
+    fn uninstall_stops_docker_without_deleting_its_data() {
+        let sandbox = Sandbox::new();
+        let stack = FakeStack::default();
+        sandbox.setup(&stack, Agent::ClaudeCode).expect("setup");
+        let exe = sandbox.project.join("memoryos");
+        fs::write(&exe, "binary").expect("exe");
+
+        let (report, _) =
+            uninstall_all_in(&sandbox, &stack, &FakeLocal::default(), &exe, false, false);
+
+        assert_eq!(stack.count("stop"), 1);
+        assert_eq!(stack.count("destroy"), 0);
+        assert!(sandbox.dir().join("data/postgres").exists());
+        assert!(exe.exists(), "not installed by install.sh");
+        assert!(report.contains("is kept"), "{report}");
+    }
+
+    #[test]
+    fn uninstall_goes_on_when_an_old_docker_stack_cannot_be_stopped() {
+        let sandbox = Sandbox::new();
+        sandbox
+            .setup(&FakeStack::default(), Agent::ClaudeCode)
+            .expect("setup");
+        let down = FakeStack {
+            stop_fails: true,
+            ..FakeStack::default()
+        };
+        let exe = sandbox.project.join("memoryos");
+
+        let (report, _) =
+            uninstall_all_in(&sandbox, &down, &FakeLocal::default(), &exe, false, false);
+
+        assert!(report.contains("Could not stop"), "{report}");
+        assert!(report.contains("are kept"), "{report}");
+    }
+
+    #[test]
+    fn uninstall_leaves_a_postgres_it_did_not_create() {
+        let sandbox = Sandbox::new();
+        let local = FakeLocal::default();
+        fs::create_dir_all(sandbox.dir()).expect("dir");
+        fs::write(
+            sandbox.dir().join("server.env"),
+            "DATABASE_URL=postgres://me@localhost:6432/memoryos\n",
+        )
+        .expect("env");
+        let exe = sandbox.project.join("memoryos");
+
+        let (report, _) =
+            uninstall_all_in(&sandbox, &FakeStack::default(), &local, &exe, true, false);
+
+        assert_eq!(local.calls.borrow().as_slice(), ["stop"]);
+        assert!(!sandbox.dir().exists());
+        assert!(report.contains("DATABASE_URL is not touched"), "{report}");
     }
 }

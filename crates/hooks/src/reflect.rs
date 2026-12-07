@@ -630,6 +630,30 @@ fn install(
 }
 
 /// Unloads the job and removes its files. Safe to run again.
+/// The nightly job's files that exist on this machine, for `memoryos uninstall`. None on a platform
+/// without launchd or systemd, where no job can be installed.
+pub(crate) fn schedule_files(env: Env<'_>) -> Result<Vec<PathBuf>, String> {
+    let Ok(platform) = Platform::current() else {
+        return Ok(Vec::new());
+    };
+    Ok(plan(platform, env)?
+        .paths
+        .into_iter()
+        .filter(|path| path.exists())
+        .collect())
+}
+
+/// `reflect --schedule off`, for `memoryos uninstall`. `run` runs launchctl or systemctl.
+pub(crate) fn remove_schedule(
+    env: Env<'_>,
+    run: &mut dyn FnMut(&[String]) -> Result<(), String>,
+) -> Result<String, String> {
+    match Platform::current() {
+        Ok(platform) => remove(platform, env, run),
+        Err(_) => Ok("No nightly reflect is installed.".to_owned()),
+    }
+}
+
 fn remove(
     platform: Platform,
     env: Env<'_>,
@@ -695,7 +719,7 @@ fn agent_key_only_in_environment(env: Env<'_>) -> bool {
     env("MEMORYOS_API_KEY").is_some() && config::agent_key(&without_key).is_err()
 }
 
-fn run_command(command: &[String]) -> Result<(), String> {
+pub(crate) fn run_command(command: &[String]) -> Result<(), String> {
     let (program, args) = command.split_first().ok_or("empty command")?;
     let output = Command::new(program)
         .args(args)

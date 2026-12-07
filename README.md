@@ -59,7 +59,7 @@ a reboot, the `memoryos mcp` that Claude Code launches starts the server again.
 |---|---|
 | Update to the latest release | `memoryos update` (migrates and restarts the server too) |
 | Start, stop, restart the server | `memoryos start`, `memoryos stop`, `memoryos restart` |
-| Remove it | `memoryos setup --uninstall --global`, add `--delete-data` to delete the database |
+| Remove it | `memoryos uninstall` removes every agent's hooks and MCP, the nightly reflect, the running server and the program, and keeps your memories. Add `--delete-data` to delete the database, keys, models and state too, or `--dry-run` to see what it would remove |
 | Read and write knowledge pages | `memoryos page list`, `read`, `write` (markdown from a file or stdin), `edit` (opens your editor, such as `MEMORYOS_EDITOR="code --wait"`), `delete` |
 | Keep knowledge in git | `memoryos page sync docs/knowledge --scope shared:team` writes changed `.md` files, `memoryos page pull` writes MemoryOS edits back. Commit `.memoryos-sync.json` with the pages |
 | See what your agent learned | `memoryos insight list`, `read`, `retire`. See [Insights](#-insights) |
