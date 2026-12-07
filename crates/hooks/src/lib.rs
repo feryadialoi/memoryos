@@ -86,6 +86,9 @@ pub enum Command {
     Hook(HookCommand),
     /// Start MemoryOS in Docker and connect an agent to it. Safe to run again.
     Setup(SetupArgs),
+    /// Remove what the installer added: every agent's global hooks and MCP, the nightly reflect,
+    /// the running server and this program. Data and credentials stay unless `--delete-data`.
+    Uninstall(UninstallArgs),
     /// Stdio MCP server for an agent, forwarding to the running server with the agent key.
     Mcp,
     /// Show saves queued while the server could not take them, and those that failed.
@@ -132,6 +135,16 @@ pub struct SetupArgs {
     /// With `--uninstall`: also delete the database, the model cache and the credentials.
     #[arg(long, requires = "uninstall")]
     pub delete_data: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct UninstallArgs {
+    /// Also delete the database, the credentials, the model cache and the hook state.
+    #[arg(long)]
+    pub delete_data: bool,
+    /// Print what would be removed and change nothing.
+    #[arg(long)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Args)]
@@ -259,6 +272,7 @@ pub fn run(command: Command) -> Result<(), String> {
             Ok(())
         }
         Command::Setup(args) => setup::run(&args),
+        Command::Uninstall(args) => setup::run_uninstall_all(&args),
         Command::Mcp => mcp::run(),
         Command::Outbox { flush, json } => outbox::run(flush, json),
         Command::Stats { dir, days, json } => stats::run(dir.as_deref(), days, json),
@@ -400,6 +414,13 @@ mod tests {
         assert!(parse(&["setup", "--agent", "opencode", "--project", "--global"]).is_err());
         assert!(parse(&["setup", "--uninstall"]).is_ok());
         assert!(parse(&["setup", "--uninstall", "--delete-data"]).is_ok());
+    }
+
+    #[test]
+    fn uninstall_takes_delete_data_and_dry_run_and_no_agent() {
+        assert!(parse(&["uninstall"]).is_ok());
+        assert!(parse(&["uninstall", "--delete-data", "--dry-run"]).is_ok());
+        assert!(parse(&["uninstall", "--agent", "codex"]).is_err());
     }
 
     #[test]
