@@ -50,10 +50,12 @@ curl -fsSL https://raw.githubusercontent.com/feryadialoi/memoryos/main/install.s
 ```
 
 It puts `memoryos` in `~/.local/bin` and runs `memoryos setup --local`: SQLite in
-`~/.local/share/memoryos`, the server on `127.0.0.1:6366` with the `bge-reranker-base` reranker,
-two keys, and Claude Code's hooks and MCP. The first start downloads about 760 MB of models. After
-a reboot, the `memoryos mcp` that Claude Code launches starts the server again.
-`MEMORYOS_AGENT=opencode`, `pi`, `codex` or `agy` connects another agent.
+`~/.local/share/memoryos`, the server on `127.0.0.1:6366` with a reranker, two keys, and Claude
+Code's hooks and MCP. In a terminal it asks once which [reranker](#-reranker) to use; Enter keeps the
+default, `bge-reranker-base`. The first start downloads about 760 MB of models. After a reboot, the
+`memoryos mcp` that Claude Code launches starts the server again.
+`MEMORYOS_AGENT=opencode`, `pi`, `codex` or `agy` connects another agent, and
+`MEMORYOS_INSTALL_RERANKER=<model or off>` picks the reranker without asking.
 
 | | |
 |---|---|
@@ -85,12 +87,12 @@ memoryos setup --agent claude-code   # or: opencode, pi, codex, agy
 
 The first run builds the image, which takes several minutes, and downloads a 481 MB embedding model,
 about 2.5 minutes on a fast connection and much longer on a slow one. The server is ready once that
-model loads; a 571 MB reranking model then downloads in the background, and recall uses it from then
+model loads; a 279 MB reranking model then downloads in the background, and recall uses it from then
 on. Later runs start in seconds and keep your data and keys.
 
-The server container needs up to 2.5 GiB of memory with both models (`MEMORYOS_MEM_LIMIT`, default
-`2560m`), so Docker needs room for that next to Postgres. `MEMORYOS_RERANKER=off` skips the reranker and fits in
-`1536m`. Both settings are in [SPEC section 10](docs/SPEC.md#10-configuration).
+The container's memory limit is `MEMORYOS_MEM_LIMIT` (default `2560m`), so Docker needs room for that
+next to Postgres. What each reranker needs is in [Reranker](#-reranker); `MEMORYOS_RERANKER=off`
+fits in `1536m`. Both settings are in [SPEC section 10](docs/SPEC.md#10-configuration).
 
 `setup` starts Postgres and the server through Compose, creates two keys, and connects the agent over
 `memoryos mcp`, a local stdio proxy. Agent configuration holds no key and no reference to one.
@@ -351,24 +353,36 @@ flowchart LR
 Each model is the int8 ONNX export, pinned to one Hugging Face revision, so every machine downloads
 the same files. Only these names are accepted; no setting takes a URL.
 
-| Model | Download | Languages | Bench (15 questions) | Median | Max | Load |
-|---|---|---|---|---|---|---|
-| `bge-reranker-v2-m3` | 571 MB | multilingual | 15/15 | 146 ms | 325 ms | 1.7 s |
-| `bge-reranker-base` | 279 MB | English, Chinese | 15/15 | 48 ms | 54 ms | 0.8 s |
-| `jina-reranker-v1-turbo-en` | 38 MB | English | 13/15 | 12 ms | 15 ms | 0.1 s |
-| `ms-marco-minilm-l6` | 23 MB | English | 12/15 | 10 ms | 13 ms | 0.0 s |
-| `off` | | | | | | |
+| Model | Download | Languages | Bench (15 questions) | Median | Server memory (peak) |
+|---|---|---|---|---|---|
+| `bge-reranker-base` (default) | 279 MB | English, Chinese | 15/15 | 48 ms | 1328 MB (1806 MB) |
+| `bge-reranker-v2-m3` | 571 MB | multilingual | 15/15 | 146 ms | 1662 MB (2668 MB) |
+| `jina-reranker-v1-turbo-en` | 38 MB | English | 13/15 | 12 ms | 938 MB (1314 MB) |
+| `ms-marco-minilm-l6` | 23 MB | English | 12/15 | 10 ms | 882 MB (1307 MB) |
+| `laya-multilingual` (experimental) | 873 MB | multilingual | 11/15 | 687 ms | 5539 MB (6955 MB) |
+| `off` | | | | | 828 MB (1307 MB) |
 
-Measured with `memoryos reranker bench` on an Apple M1 Pro (10 cores) on 2026-12-07. Speed and score
-depend on the machine, so run the bench on yours before choosing. The bench mixes English and Chinese
+Measured on an Apple M1 Pro (10 cores) on 2026-12-07: the bench with `memoryos reranker bench`, and
+memory as the whole server's physical footprint after start and three recalls, on an empty SQLite
+database. The embedding model and ONNX Runtime alone take the 828 MB of `off`. Speed and score depend
+on the machine, so run the bench on yours before choosing. The bench mixes English and Chinese
 questions: the two English-only models miss the Chinese ones.
+
+`laya-multilingual` is [Laya](https://huggingface.co/convaiinnovations/laya-multilingual), a
+decision model rather than a reranker, in a
+[community ONNX export](https://huggingface.co/techtheist/laya-onnx). MemoryOS asks it, for each
+fact, whether the text answers the question, and ranks by how much it prefers yes. Its authors
+publish no reranking results, and here it ranks worse than every cross-encoder, needs about four
+times the memory of the default, takes 15 s to load, and its slowest bench call (2.4 s) passes
+recall's 2 s limit, where recall keeps the fused order. Use it only to experiment: the installer does
+not offer it, so choose it with `memoryos reranker use laya-multilingual`.
 
 Which one to pick:
 
 | Situation | Model |
 |---|---|
-| Memories in many languages, memory to spare | `bge-reranker-v2-m3`, the server default. It holds about 1.3 GiB of memory |
-| English and Chinese, a laptop | `bge-reranker-base`, what the one-line installer sets |
+| English and Chinese, most machines | `bge-reranker-base`, the default |
+| Many languages, memory to spare | `bge-reranker-v2-m3`. Its load peaks past 2.5 GB |
 | English only, a small VPS | `jina-reranker-v1-turbo-en` |
 | Tightest memory | `ms-marco-minilm-l6`, or `off` |
 
@@ -378,7 +392,15 @@ The model downloads on first use into the model cache (`MEMORYOS_MODEL_CACHE`, b
 `memoryos/models` in the user cache directory, such as `~/Library/Caches` on macOS). There is nothing
 to install by hand: choosing a model downloads it.
 
-On a local install (the one-line installer or `setup --local`):
+At install time, the one-line installer asks in a terminal, or takes the choice without asking:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/feryadialoi/memoryos/main/install.sh \
+  | MEMORYOS_INSTALL_RERANKER=jina-reranker-v1-turbo-en bash
+memoryos setup --local --agent claude-code --reranker off   # the same through setup
+```
+
+Later, on a local install (the one-line installer or `setup --local`):
 
 ```bash
 memoryos reranker list                     # the models this version accepts, with size and languages
@@ -408,7 +430,7 @@ Running `memoryos setup` again starts the stack without it, so set the variable 
 | Variable | Default | Meaning |
 |---|---|---|
 | `MEMORYOS_RERANKER` | `local` | `local` or `off` |
-| `MEMORYOS_RERANK_MODEL` | `bge-reranker-v2-m3` | One of the names above. The one-line installer writes `bge-reranker-base` |
+| `MEMORYOS_RERANK_MODEL` | `bge-reranker-base` | One of the names above |
 | `MEMORYOS_RERANK_TOP` | `10` | Most facts one recall reranks, as `min(limit * 2, this)`. Below 2 nothing is reranked |
 | `MEMORYOS_MODEL_CACHE` | user cache directory | Where the embedder's and reranker's models are kept |
 

@@ -35,6 +35,7 @@ pub use insight::InsightCommand;
 pub use install::Agent;
 pub use page::PageCommand;
 pub use reflect::{ReflectArgs, Schedule};
+pub use setup::Reranker;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -129,6 +130,10 @@ pub struct SetupArgs {
     /// Run the server on this machine with SQLite instead of Docker and Postgres.
     #[arg(long, conflicts_with = "uninstall")]
     pub local: bool,
+    /// With `--local`: the reranking model to use, a name from `memoryos reranker list`, or `off`.
+    /// Without it, a new install gets the default model and a later run keeps what is set.
+    #[arg(long, requires = "local")]
+    pub reranker: Option<Reranker>,
     /// Remove the hooks and MCP configuration. Data stays unless `--delete-data` is given.
     #[arg(long)]
     pub uninstall: bool,
@@ -414,6 +419,10 @@ mod tests {
         assert!(parse(&["setup", "--agent", "opencode", "--project", "--global"]).is_err());
         assert!(parse(&["setup", "--uninstall"]).is_ok());
         assert!(parse(&["setup", "--uninstall", "--delete-data"]).is_ok());
+        let local = ["setup", "--local", "--agent", "codex", "--reranker", "off"];
+        assert!(parse(&local).is_ok());
+        assert!(parse(&["setup", "--agent", "codex", "--reranker", "off"]).is_err());
+        assert!(parse(&["setup", "--local", "--agent", "codex", "--reranker", "big"]).is_err());
     }
 
     #[test]

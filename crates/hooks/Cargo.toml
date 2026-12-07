@@ -12,6 +12,7 @@ integration = []
 
 [dependencies]
 memoryos-sdk.workspace = true
+memoryos-embed.workspace = true
 chrono.workspace = true
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"

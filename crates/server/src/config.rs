@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn the_rerank_model_defaults_and_is_chosen_by_name() {
         let config = load(&[DB]).expect("valid");
-        assert_eq!(config.rerank_model, RerankModel::BgeRerankerV2M3);
+        assert_eq!(config.rerank_model, RerankModel::BgeRerankerBase);
         let config = load(&[DB, ("MEMORYOS_RERANK_MODEL", "ms-marco-minilm-l6")]).expect("valid");
         assert_eq!(config.rerank_model, RerankModel::MsMarcoMiniLmL6);
         let bad = load(&[DB, ("MEMORYOS_RERANK_MODEL", "gpt-5")]);

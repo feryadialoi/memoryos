@@ -1,25 +1,42 @@
 //! The reranking models MemoryOS can run. Each one is pinned to a Hugging Face revision, so every
 //! machine downloads the same files, and only these can be chosen: no setting takes a URL.
+//!
+//! All but Laya are cross-encoders, which score (query, statement) pairs directly. Laya is a
+//! decision model that answers typed questions about a text, asked here whether each statement
+//! answers the query; see `laya.rs`.
 
 use std::fmt;
 use std::str::FromStr;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum RerankModel {
-    /// The most accurate on the bench, and the only multilingual one.
-    #[default]
+    /// Multilingual and 15 of 15 on the bench, but it holds about 1.3 GiB of memory.
     BgeRerankerV2M3,
+    /// 15 of 15 on the bench in English and Chinese at a fraction of v2-m3's memory, so the
+    /// default: a server above 2 GB was reported as too memory hungry.
+    #[default]
     BgeRerankerBase,
     JinaRerankerV1TurboEn,
     MsMarcoMiniLmL6,
+    /// `convaiinnovations/laya-multilingual` (mmBERT-base, Apache-2.0), in a community int8 ONNX
+    /// export. Not a reranker by training: see the module docs.
+    LayaMultilingual,
+}
+
+/// How a model turns (query, statement) pairs into scores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    CrossEncoder,
+    Laya,
 }
 
 impl RerankModel {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::BgeRerankerV2M3,
         Self::BgeRerankerBase,
         Self::JinaRerankerV1TurboEn,
         Self::MsMarcoMiniLmL6,
+        Self::LayaMultilingual,
     ];
 
     /// The name settings and the command line use.
@@ -29,12 +46,13 @@ impl RerankModel {
             Self::BgeRerankerBase => "bge-reranker-base",
             Self::JinaRerankerV1TurboEn => "jina-reranker-v1-turbo-en",
             Self::MsMarcoMiniLmL6 => "ms-marco-minilm-l6",
+            Self::LayaMultilingual => "laya-multilingual",
         }
     }
 
     pub fn languages(self) -> &'static str {
         match self {
-            Self::BgeRerankerV2M3 => "multilingual",
+            Self::BgeRerankerV2M3 | Self::LayaMultilingual => "multilingual",
             Self::BgeRerankerBase => "English, Chinese",
             Self::JinaRerankerV1TurboEn | Self::MsMarcoMiniLmL6 => "English",
         }
@@ -47,6 +65,7 @@ impl RerankModel {
             Self::BgeRerankerBase => 279,
             Self::JinaRerankerV1TurboEn => 38,
             Self::MsMarcoMiniLmL6 => 23,
+            Self::LayaMultilingual => 873,
         }
     }
 
@@ -56,6 +75,7 @@ impl RerankModel {
             Self::BgeRerankerBase => "Xenova/bge-reranker-base",
             Self::JinaRerankerV1TurboEn => "jinaai/jina-reranker-v1-turbo-en",
             Self::MsMarcoMiniLmL6 => "Xenova/ms-marco-MiniLM-L-6-v2",
+            Self::LayaMultilingual => "techtheist/laya-onnx",
         }
     }
 
@@ -65,12 +85,23 @@ impl RerankModel {
             Self::BgeRerankerBase => "280bcc27a84e0b898c251e06fddb25171bd9b101",
             Self::JinaRerankerV1TurboEn => "b8c14f4e723d9e0aab4732a7b7b93741eeeb77c2",
             Self::MsMarcoMiniLmL6 => "a09144355adeed5f58c8ed011d209bf8ee5a1fec",
+            Self::LayaMultilingual => "6ca7822091b315d260f5cb7bfa82f6acc94bbffc",
         }
     }
 
-    /// Every repo holds the same int8 export at the same path.
+    /// The int8 model file in the repo.
     pub(crate) fn file(self) -> &'static str {
-        "onnx/model_int8.onnx"
+        match self.kind() {
+            Kind::CrossEncoder => "onnx/model_int8.onnx",
+            Kind::Laya => "multilingual/model_int8.onnx",
+        }
+    }
+
+    pub(crate) fn kind(self) -> Kind {
+        match self {
+            Self::LayaMultilingual => Kind::Laya,
+            _ => Kind::CrossEncoder,
+        }
     }
 }
 
@@ -122,11 +153,18 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_the_model_recall_used_before_the_choice_existed() {
-        assert_eq!(RerankModel::default(), RerankModel::BgeRerankerV2M3);
+    fn the_default_is_the_small_model_that_keeps_every_bench_answer() {
+        assert_eq!(RerankModel::default(), RerankModel::BgeRerankerBase);
+        assert_eq!(RerankModel::default().repo(), "Xenova/bge-reranker-base");
+    }
+
+    #[test]
+    fn laya_is_its_own_kind_with_its_own_file() {
+        assert_eq!(RerankModel::LayaMultilingual.kind(), Kind::Laya);
         assert_eq!(
-            RerankModel::default().repo(),
-            "onnx-community/bge-reranker-v2-m3-ONNX"
+            RerankModel::LayaMultilingual.file(),
+            "multilingual/model_int8.onnx"
         );
+        assert_eq!(RerankModel::BgeRerankerBase.kind(), Kind::CrossEncoder);
     }
 }

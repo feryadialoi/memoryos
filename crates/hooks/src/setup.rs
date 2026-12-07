@@ -18,6 +18,7 @@ use crate::credentials::{self, Credentials};
 use crate::install::{self, Agent};
 use crate::{reflect, settings};
 use crate::{SetupArgs, UninstallArgs};
+use memoryos_embed::RerankModel;
 
 const COMPOSE_FILE: &str = include_str!("../../../deploy/docker-compose.yml");
 const DEFAULT_PROJECT: &str = "memoryos";
@@ -528,8 +529,26 @@ fn http_client() -> Result<reqwest::Client, String> {
 /// Settings `setup --local` writes to `server.env` when the file has none of its own, so a second
 /// run keeps what the user changed, such as the reranking model or a Postgres `DATABASE_URL`.
 const LOCAL_BIND: &str = "127.0.0.1:6366";
-/// As accurate as the larger default on the bench, and about three times faster.
-const LOCAL_RERANK_MODEL: &str = "bge-reranker-base";
+
+/// What `setup --local --reranker` writes to `server.env`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reranker {
+    Off,
+    Model(RerankModel),
+}
+
+impl std::str::FromStr for Reranker {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.trim().eq_ignore_ascii_case("off") {
+            return Ok(Self::Off);
+        }
+        text.parse()
+            .map(Self::Model)
+            .map_err(|e| format!("{e}, or off"))
+    }
+}
 
 /// The `memoryos` commands `setup --local` runs. Tests use a recording double.
 trait Local {
@@ -642,6 +661,7 @@ fn setup_local(
     agent: Agent,
     global: bool,
     project: &Path,
+    reranker: Option<Reranker>,
 ) -> Result<String, String> {
     // A configuration file that cannot be merged stops this before anything starts.
     let plans = install::plan_install(agent, global, project, env)?;
@@ -679,12 +699,23 @@ fn setup_local(
             }
         }
     }
-    for (name, value) in [
-        ("MEMORYOS_BIND", LOCAL_BIND),
-        ("MEMORYOS_RERANK_MODEL", LOCAL_RERANK_MODEL),
-    ] {
-        if setting(&existing, name).is_none() {
-            updates.push((name, value.to_owned()));
+    if setting(&existing, "MEMORYOS_BIND").is_none() {
+        updates.push(("MEMORYOS_BIND", LOCAL_BIND.to_owned()));
+    }
+    match reranker {
+        // A choice made now replaces whatever the file had.
+        Some(Reranker::Off) => updates.push(("MEMORYOS_RERANKER", "off".to_owned())),
+        Some(Reranker::Model(model)) => {
+            updates.push(("MEMORYOS_RERANKER", "local".to_owned()));
+            updates.push(("MEMORYOS_RERANK_MODEL", model.name().to_owned()));
+        }
+        None => {
+            if setting(&existing, "MEMORYOS_RERANK_MODEL").is_none() {
+                updates.push((
+                    "MEMORYOS_RERANK_MODEL",
+                    RerankModel::default().name().to_owned(),
+                ));
+            }
         }
     }
     if !updates.is_empty() {
@@ -737,6 +768,7 @@ pub fn run(args: &SetupArgs) -> Result<(), String> {
             agent,
             args.global,
             &project,
+            args.reranker,
         )?
     } else {
         setup(&process_env, &Docker, agent, args.global, &project)?
@@ -1331,6 +1363,7 @@ mod tests {
             Agent::ClaudeCode,
             false,
             &sandbox.project,
+            None,
         )
         .expect("setup");
 
@@ -1369,6 +1402,7 @@ mod tests {
                 Agent::ClaudeCode,
                 false,
                 &sandbox.project,
+                None,
             )
         };
         run().expect("first");
@@ -1407,6 +1441,7 @@ mod tests {
                 Agent::ClaudeCode,
                 false,
                 &sandbox.project,
+                None,
             )
         };
 
@@ -1434,6 +1469,58 @@ mod tests {
     }
 
     #[test]
+    fn setup_local_writes_the_reranker_chosen_and_a_later_choice_replaces_it() {
+        let sandbox = Sandbox::new();
+        let local = FakeLocal::default();
+        let run = |reranker| {
+            setup_local(
+                &sandbox.env(),
+                &local,
+                Agent::ClaudeCode,
+                false,
+                &sandbox.project,
+                reranker,
+            )
+            .expect("setup");
+            settings::read(&sandbox.dir().join("server.env")).expect("read")
+        };
+
+        let lines = run(Some("jina-reranker-v1-turbo-en".parse().expect("model")));
+        assert_eq!(
+            setting(&lines, "MEMORYOS_RERANKER").as_deref(),
+            Some("local")
+        );
+        assert_eq!(
+            setting(&lines, "MEMORYOS_RERANK_MODEL").as_deref(),
+            Some("jina-reranker-v1-turbo-en")
+        );
+
+        let lines = run(None);
+        assert_eq!(
+            setting(&lines, "MEMORYOS_RERANK_MODEL").as_deref(),
+            Some("jina-reranker-v1-turbo-en"),
+            "no choice keeps the one set"
+        );
+
+        let lines = run(Some("off".parse().expect("off")));
+        assert_eq!(setting(&lines, "MEMORYOS_RERANKER").as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn a_reranker_choice_is_a_model_name_or_off() {
+        assert_eq!(" OFF ".parse::<Reranker>(), Ok(Reranker::Off));
+        assert_eq!(
+            "laya-multilingual".parse::<Reranker>(),
+            Ok(Reranker::Model(RerankModel::LayaMultilingual))
+        );
+        let error = "big".parse::<Reranker>().expect_err("not a model");
+        assert!(
+            error.contains("bge-reranker-base") && error.ends_with("or off"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn delete_data_stops_the_local_server_and_removes_its_database() {
         let sandbox = Sandbox::new();
         let local = FakeLocal::default();
@@ -1443,6 +1530,7 @@ mod tests {
             Agent::ClaudeCode,
             false,
             &sandbox.project,
+            None,
         )
         .expect("setup");
         let database = sandbox.home.join(".local/share/memoryos/memoryos.db");
@@ -1483,6 +1571,7 @@ mod tests {
             Agent::ClaudeCode,
             false,
             &sandbox.project,
+            None,
         )
         .expect("setup");
         let report = uninstall(
@@ -1786,6 +1875,7 @@ mod tests {
             Agent::ClaudeCode,
             true,
             &sandbox.project,
+            None,
         )
         .expect("setup");
         fs::write(sandbox.home.join(".local/share/memoryos/memoryos.db"), "db").expect("db");

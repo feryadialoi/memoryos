@@ -16,8 +16,9 @@ use hf_hub::{Repo, RepoType};
 use memoryos_core::{Error, Reranker, Result};
 use tokio::sync::Mutex;
 
-use crate::local::{model_cache_dir, provider_error_for};
-use crate::models::RerankModel;
+use crate::laya::Laya;
+use crate::local::{environment, model_cache_dir, provider_error_for};
+use crate::models::{Kind, RerankModel};
 
 const PROVIDER: &str = "local reranker";
 /// Each (query, statement) pair is cut to this many tokens, the longer side first. Facts are short
@@ -40,7 +41,7 @@ const QUEUE_WAIT: Duration = Duration::from_millis(1500);
 /// Like the embedder, it gives `HF_HOME` priority over the cache directory and reads
 /// `HF_ENDPOINT` and `HF_TOKEN` for the download.
 pub struct LocalReranker {
-    engine: Engine<TextRerank>,
+    engine: Engine<Box<dyn Model>>,
 }
 
 impl LocalReranker {
@@ -65,12 +66,20 @@ impl Reranker for LocalReranker {
     }
 }
 
-fn load_model(cache_dir: PathBuf, model: RerankModel) -> Result<TextRerank> {
+fn load_model(cache_dir: PathBuf, model: RerankModel) -> Result<Box<dyn Model>> {
     let repo = repo(cache_dir, model)?;
     let fetch = |file: &str| {
         repo.get(file)
             .map_err(|e| provider_error_for(PROVIDER, &format!("download of {file} failed"), &e))
     };
+    if model.kind() == Kind::Laya {
+        let tokenizer = fetch("multilingual/tokenizer.json")?;
+        return Ok(Box::new(Laya::load(
+            &fetch(model.file())?,
+            &tokenizer,
+            intra_threads(),
+        )?));
+    }
     let read = |file: &str| {
         let path = fetch(file)?;
         std::fs::read(&path)
@@ -85,11 +94,13 @@ fn load_model(cache_dir: PathBuf, model: RerankModel) -> Result<TextRerank> {
     let onnx = UserDefinedRerankingModel::new(fetch(model.file())?, tokenizer_files);
     // Without PreferCPU, ort registers CoreML on macOS.
     let options = RerankInitOptionsUserDefined::new()
+        .with_environment(environment()?)
         .with_max_length(MAX_TOKENS)
         .with_auto_device(AutoDevicePolicy::PreferCPU)
         .with_intra_threads(intra_threads());
-    TextRerank::try_new_from_user_defined(onnx, options)
-        .map_err(|e| provider_error_for(PROVIDER, "model load failed", &e))
+    let rerank = TextRerank::try_new_from_user_defined(onnx, options)
+        .map_err(|e| provider_error_for(PROVIDER, "model load failed", &e))?;
+    Ok(Box::new(rerank))
 }
 
 /// Every core, as fastembed would use, is slower on a machine with efficiency cores: on a 10 core
@@ -151,8 +162,15 @@ fn validate(expected: usize, scores: Vec<f32>) -> Result<Vec<f32>> {
     Ok(scores)
 }
 
-trait Model: Send + 'static {
+/// One loaded reranking model: a cross-encoder through fastembed, or Laya.
+pub(crate) trait Model: Send + 'static {
     fn score(&mut self, query: &str, statements: &[String]) -> Result<Vec<f32>>;
+}
+
+impl Model for Box<dyn Model> {
+    fn score(&mut self, query: &str, statements: &[String]) -> Result<Vec<f32>> {
+        (**self).score(query, statements)
+    }
 }
 
 impl Model for TextRerank {

@@ -295,9 +295,10 @@ AND (invalidated_at IS NULL OR invalidated_at > K)
    found by two (`2 / 110`), so corroboration breaks ties and nudges but never lifts a fact found by
    one list over a fact found by two.
 6. Rerank: send the first `min(limit * 2, MEMORYOS_RERANK_TOP)` facts (default top 10) to the local
-   cross-encoder, `BAAI/bge-reranker-v2-m3` in its int8 ONNX export
-   (`onnx-community/bge-reranker-v2-m3-ONNX`, pinned revision), as (query, statement) pairs cut to
-   256 tokens, in one batch on the CPU. Reorder those facts by its score, highest first. The sort is
+   reranker, by default the cross-encoder `BAAI/bge-reranker-base` in its int8 ONNX export
+   (`Xenova/bge-reranker-base`, pinned revision; `MEMORYOS_RERANK_MODEL` picks another), as
+   (query, statement) pairs cut to
+   256 tokens (Laya: one question row per statement, up to 512 tokens), in one batch on the CPU. Reorder those facts by its score, highest first. The sort is
    stable, so the order from step 5 breaks exact ties; source count does not otherwise enter the
    reranked order. Each moved fact takes the step 5 score of the slot it lands on, so scores stay
    descending and on one scale. Facts past the window keep their order behind it. With the reranker
@@ -510,8 +511,8 @@ The environment wins. A missing file is no settings; one that cannot be read sto
 | `MEMORYOS_REQUEST_TIMEOUT_SECS` | `30` | |
 | `MEMORYOS_MODEL_CACHE` | user cache dir | Local models, the embedder's and the reranker's. Leave `HF_HOME` unset, since it overrides this |
 | `MEMORYOS_SINGLE_VALUED_PREDICATES` | the list in section 3, step 6 | Comma list that replaces the default. Names are normalized to lowercase snake case. A value with no names, such as `,`, turns the rule off |
-| `MEMORYOS_RERANKER` | `local` | `local` or `off`. Off saves the 571 MB download and about 1.3 GiB of memory; recall keeps the fused order |
-| `MEMORYOS_RERANK_MODEL` | `bge-reranker-v2-m3` | One of `bge-reranker-v2-m3`, `bge-reranker-base`, `jina-reranker-v1-turbo-en`, `ms-marco-minilm-l6`, each pinned to a Hugging Face revision. `memoryos reranker list` shows sizes and languages |
+| `MEMORYOS_RERANKER` | `local` | `local` or `off`. Off saves the model download and its memory (about 500 MB with the default model); recall keeps the fused order |
+| `MEMORYOS_RERANK_MODEL` | `bge-reranker-base` | One of `bge-reranker-base`, `bge-reranker-v2-m3`, `jina-reranker-v1-turbo-en`, `ms-marco-minilm-l6`, `laya-multilingual`, each pinned to a Hugging Face revision. `memoryos reranker list` shows sizes and languages. Laya is a decision model asked whether each statement answers the query, not a cross-encoder |
 | `MEMORYOS_REFLECT_MIN_FACTS` | `3` | Fewest uncited facts on one subject that a reflect batch offers as a topic, 2 to 1000 |
 | `MEMORYOS_RERANK_TOP` | `10` | Most facts one recall sends to the reranker, as `min(limit * 2, this)`. Below 2 nothing is reranked |
 
