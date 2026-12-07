@@ -168,6 +168,48 @@ docker compose -f deploy/docker-compose.sqlite.yml up -d --build
 SQLite uses one writer connection, FTS5 and exact sqlite-vec cosine scans. It is intended for a
 single server process, not a multi-instance or HNSW-scale deployment.
 
+### With a Claude Agent SDK harness
+
+A custom harness built on the Claude Agent SDK runs the same engine as Claude Code, so it uses
+MemoryOS's Claude Code hooks and MCP server unchanged. There is no separate agent to install.
+
+1. Install MemoryOS. The one-line installer above sets up Claude Code's hooks and MCP in
+   `~/.claude` (user settings). To keep them in one project instead, run this in the project:
+
+   ```bash
+   memoryos hook install --agent claude-code --project
+   ```
+
+2. Tell the SDK to read those settings. It reads no `settings.json` or `.mcp.json` unless asked:
+
+   ```ts
+   import { query } from "@anthropic-ai/claude-agent-sdk";
+
+   for await (const message of query({
+     prompt,
+     options: {
+       cwd: projectDir,
+       settingSources: ["project"],  // ["user"] after the one-line installer
+     },
+   })) {
+     // ...
+   }
+   ```
+
+   ```python
+   from claude_agent_sdk import ClaudeAgentOptions, query
+
+   options = ClaudeAgentOptions(cwd=project_dir, setting_sources=["project"])  # ["user"] after the installer
+   ```
+
+3. Keep sessions persisted (do not set `persistSession: false`). The session-end hook reads the
+   transcript file to keep unsaved prompts.
+
+To check it, start a session with `includeHookEvents: true`. You should see a `hook_response` for
+`SessionStart` carrying a `<memoryos-memories>` block, and `memoryos` listed as `connected` in the
+`init` message's `mcp_servers`. With `["user"]`, the harness also loads your other user hooks,
+plugins and MCP servers.
+
 ## 👀 See your memory
 
 ```bash
@@ -514,6 +556,7 @@ The `memoryos hook` commands never fail the host: on an error they log to stderr
 | Codex 0.172.0 | In a trusted project, a `codex exec` turn saw the session-start memories, Stop counted the turn, and SessionEnd kept the typed prompt from the rollout. `codex exec` with the reflect job's approval override called `recall` without asking |
 | agy 1.5.18 | A `agy -p` turn saw the session-start memories, the workspace MCP server loaded all its tools, and the save reminder continued the turn once and then let it stop. `agy -p` with the reflect job's `--settings` called `recall` without asking |
 | Claude Code | Not run. Only the written files and the proxy are tested |
+| Claude Agent SDK 0.3.337 (TypeScript) | A `query()` with `settingSources: ["project"]` ran SessionStart, UserPromptSubmit and Stop, the model saw the session-start memories, MCP connected and `recall` answered, and SessionEnd kept the typed prompt. With `settingSources: []` none of them ran |
 
 Untested: OpenCode, Pi and Claude Code models calling the tools, the OpenCode compaction hook firing,
 Pi following its `AGENTS.md` block, Codex's PreCompact hook, and a real agy `commit_facts` call in
