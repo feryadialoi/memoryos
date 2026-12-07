@@ -42,8 +42,8 @@ ENV MEMORYOS_MODEL_CACHE=/var/lib/memoryos/models
 ENV MEMORYOS_BIND=0.0.0.0:6366
 USER 10001:10001
 EXPOSE 6366
-# The first start downloads a 481 MB embedding model, and /readyz fails until it has loaded. A 571 MB
-# reranking model downloads after it, without holding readiness back.
+# The first start downloads a 481 MB embedding model, and /readyz fails until it has loaded. The
+# reranking model (279 MB by default) downloads after it, without holding readiness back.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15m --start-interval=5s --retries=3 \
     CMD ["/usr/local/bin/memoryos-healthcheck"]
 ENTRYPOINT ["memoryos"]

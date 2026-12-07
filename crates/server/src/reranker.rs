@@ -128,13 +128,22 @@ fn fetch(url: &str) -> Option<String> {
 fn list() -> Result<(), String> {
     let current = RerankerSettings::from_lookup(&Lookup::load()?)?;
     for model in RerankModel::ALL {
-        let mark = if current.mode == RerankerMode::Local && model == current.model {
-            "  current"
+        let mark = match (
+            current.mode == RerankerMode::Local && model == current.model,
+            model == RerankModel::default(),
+        ) {
+            (true, true) => "  current, default",
+            (true, false) => "  current",
+            (false, true) => "  default",
+            (false, false) => "",
+        };
+        let note = if model == RerankModel::LayaMultilingual {
+            "  experimental, about 5.5 GB of memory"
         } else {
             ""
         };
         println!(
-            "{:<27}{:>4} MB  {:<14}{mark}",
+            "{:<27}{:>4} MB  {:<14}{mark}{note}",
             model.name(),
             model.size_mb(),
             model.languages()

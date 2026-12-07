@@ -4,6 +4,8 @@
 #[cfg(feature = "local")]
 pub mod bench;
 #[cfg(feature = "local")]
+mod laya;
+#[cfg(feature = "local")]
 mod local;
 mod models;
 #[cfg(feature = "local")]

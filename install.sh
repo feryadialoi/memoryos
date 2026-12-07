@@ -4,12 +4,14 @@
 #   curl -fsSL https://raw.githubusercontent.com/feryadialoi/memoryos/main/install.sh | bash
 #
 # Downloads the latest release into ~/.local/bin, checks its SHA-256, then runs
-# `memoryos setup --local`: SQLite in ~/.local/share/memoryos, the server on 127.0.0.1:6366, the
-# bge-reranker-base reranker, two keys, and Claude Code's hooks and MCP in ~/.claude.
+# `memoryos setup --local`: SQLite in ~/.local/share/memoryos, the server on 127.0.0.1:6366, a
+# reranker, two keys, and Claude Code's hooks and MCP in ~/.claude.
 #
-# MEMORYOS_BIN_DIR   where to put the program (default ~/.local/bin)
-# MEMORYOS_AGENT     claude-code (default), opencode, pi, codex or agy
-# MEMORYOS_VERSION   a release tag such as v0.1.3 (default: the latest)
+# MEMORYOS_BIN_DIR           where to put the program (default ~/.local/bin)
+# MEMORYOS_AGENT             claude-code (default), opencode, pi, codex or agy
+# MEMORYOS_VERSION           a release tag such as v0.1.3 (default: the latest)
+# MEMORYOS_INSTALL_RERANKER  a model from `memoryos reranker list`, or off. Without it, a terminal
+#                            is asked once; with no terminal the default model is used.
 #
 # Run it again to repair an install; `memoryos update` updates one.
 set -eu
@@ -75,4 +77,29 @@ case ":$PATH:" in
         ;;
 esac
 
-"$bin_dir/memoryos" setup --local --agent "$agent" --global
+# Not MEMORYOS_RERANK_MODEL: the server reads that one, and `off` is not a model name to it.
+reranker="${MEMORYOS_INSTALL_RERANKER:-}"
+# Under `curl | bash` the script is stdin, so the question goes to the terminal itself.
+if [ -z "$reranker" ] && [ -t 1 ] && { exec 3</dev/tty; } 2>/dev/null; then
+    echo
+    echo "Reranker: a local model that puts the fact that answers a question first."
+    echo "Bigger models need more memory. Enter keeps the one marked current, else the default."
+    # Experimental models are left out here; `memoryos reranker use` still takes them.
+    choices="$("$bin_dir/memoryos" reranker list | grep -v experimental)"
+    echo "$choices" | awk '{ printf "  %d) %s\n", NR, $0 }'
+    printf "Choose a number or name [Enter]: "
+    read -r answer <&3 || answer=""
+    exec 3<&-
+    case "$answer" in
+        "") ;;
+        *[!0-9]*) reranker="$answer" ;;
+        *) reranker="$(echo "$choices" | awk -v n="$answer" 'NR == n { print $1 }')"
+           [ -n "$reranker" ] || fail "no reranker number $answer" ;;
+    esac
+fi
+
+if [ -n "$reranker" ]; then
+    "$bin_dir/memoryos" setup --local --agent "$agent" --global --reranker "$reranker"
+else
+    "$bin_dir/memoryos" setup --local --agent "$agent" --global
+fi

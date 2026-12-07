@@ -16,10 +16,10 @@ Requirements:
 
 | Resource | Need |
 |---|---|
-| Runtime memory | The compose limit is `2560m` (`MEMORYOS_MEM_LIMIT`). The local embedder needs at least 1 GiB; 768m is OOM killed, and it measured 980 MiB after load. The reranker adds about 1.3 GiB at its peak (macOS process: 1.26 GiB maximum resident set for load plus 15 recalls, 1.64 GiB with 20 statements of 512 tokens; **not yet measured** in the Linux container). With `MEMORYOS_RERANKER=off`, `1536m` is enough |
-| Disk | 144 MB image, 465 MiB embedding model and 571 MB reranking model in the cache, plus the build cache and database |
+| Runtime memory | The compose limit is `2560m` (`MEMORYOS_MEM_LIMIT`). The local embedder needs at least 1 GiB; 768m is OOM killed, and it measured 980 MiB after load. The reranker adds to that by model: on macOS (2026-12-07, physical footprint after load and 3 recalls) the server took 828 MB with it off, 1328 MB (peak 1806 MB) with the default `bge-reranker-base`, and 1662 MB (peak 2668 MB) with `bge-reranker-v2-m3`; **not yet measured** in the Linux container. With `MEMORYOS_RERANKER=off`, `1536m` is enough |
+| Disk | 144 MB image, 465 MiB embedding model and the reranking model (279 MB by default) in the cache, plus the build cache and database |
 | Network at build | `cdn.pyke.io`, for ONNX Runtime |
-| Network at first start | Hugging Face, for the 481 MB embedding model (about 2 minutes here), then the 571 MB reranking model |
+| Network at first start | Hugging Face, for the 481 MB embedding model (about 2 minutes here), then the reranking model (279 MB by default) |
 | glibc | 2.38 or newer. `debian:trixie-slim`, `ubuntu:24.04` and `gcr.io/distroless/cc-debian13` work; bookworm and alpine do not |
 
 Normal install, with Docker running:
@@ -51,8 +51,8 @@ Leave `HF_HOME` unset, because it overrides `MEMORYOS_MODEL_CACHE`.
 
 ### Reranker
 
-Recall reorders its top facts with a local cross-encoder (`bge-reranker-v2-m3`, int8 ONNX), on by
-default. It loads after the embedding model and does not hold `/readyz` back: until it is `ready`,
+Recall reorders its top facts with a local reranker (`bge-reranker-base` by default, int8 ONNX), on
+by default. The README's Reranker section lists the other models and what each costs. It loads after the embedding model and does not hold `/readyz` back: until it is `ready`,
 recall returns the fused order. On this machine it put the right fact first for 15 of 15 English and
 Chinese test questions, where fused order alone did for 8, at a median 207 ms per recall of 10 facts.
 
@@ -403,7 +403,7 @@ docker volume ls --filter dangling=true
 | Build cache | Largest. A clean image build used about 3 GB here |
 | Old images | Each `--build` leaves the previous `memoryos:local` untagged |
 | `pgdata` | Normal growth. Closed facts are kept on purpose, so this does not shrink by itself |
-| `model-cache` | Fixed: 465 MiB embedding model plus 571 MB reranking model |
+| `model-cache` | Fixed: 465 MiB embedding model plus the reranking model (279 MB by default) |
 | Test containers | CI and `cargo test` start Postgres on tmpfs, so they should leave no volume. Check with the `dangling` listing |
 
 Cleanup (**not run**, because they affect everything on the Docker host, not only MemoryOS, so read what they list first):

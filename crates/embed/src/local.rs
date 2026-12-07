@@ -3,11 +3,12 @@
 use std::error::Error as StdError;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use fastembed::{AutoDevicePolicy, EmbeddingModel, TextEmbedding, TextInitOptions};
 use memoryos_core::{Embedder, Error, Result, EMBEDDING_DIMS};
+use ort::environment::Environment;
 use tokio::sync::Mutex;
 
 const PROVIDER: &str = "local embedder";
@@ -65,9 +66,20 @@ impl Embedder for LocalEmbedder {
     }
 }
 
+/// The one ONNX Runtime environment of this process. ort allows only one, and fastembed makes its own
+/// unless given one, so every model here gets this one: the embedder, the cross-encoders and Laya.
+pub(crate) fn environment() -> Result<Environment> {
+    static ENVIRONMENT: OnceLock<std::result::Result<Environment, String>> = OnceLock::new();
+    ENVIRONMENT
+        .get_or_init(|| ort::init().build().map_err(|e| e.to_string()))
+        .clone()
+        .map_err(|e| Error::Provider(format!("cannot start ONNX Runtime: {e}")))
+}
+
 fn load_model(cache_dir: PathBuf) -> Result<TextEmbedding> {
     // Without PreferCPU, ort registers CoreML on macOS, so vectors would depend on the machine.
     let options = TextInitOptions::new(MODEL)
+        .with_environment(environment()?)
         .with_cache_dir(cache_dir)
         .with_show_download_progress(false)
         .with_auto_device(AutoDevicePolicy::PreferCPU);
