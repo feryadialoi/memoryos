@@ -6,13 +6,36 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
-use fastembed::{AutoDevicePolicy, EmbeddingModel, TextEmbedding, TextInitOptions};
+use fastembed::output::{OutputKey, SingleBatchOutput};
+#[cfg(test)]
+use fastembed::EmbeddingModel;
+use fastembed::Pooling;
 use memoryos_core::{Embedder, Error, Result, EMBEDDING_DIMS};
 use ort::environment::Environment;
+use ort::session::Session;
 use tokio::sync::Mutex;
 
+use crate::session::{self, Batch, Load};
+use crate::tokenizer::{Sharing, Tokenizer};
+
 const PROVIDER: &str = "local embedder";
+/// The fastembed model this embedder reproduces. Its tests check the settings below against it.
+#[cfg(test)]
 const MODEL: EmbeddingModel = EmbeddingModel::MultilingualE5Small;
+/// Where fastembed 7.6.1 downloads `multilingual-e5-small` from: its `model_code`, `model_file` and the `main`
+/// revision of `pull_from_hf`. The same repo keeps the files already in the cache.
+const REPO: &str = "intfloat/multilingual-e5-small";
+const REVISION: &str = "main";
+const MODEL_FILE: &str = "onnx/model.onnx";
+/// fastembed's default for a text embedding model.
+const MAX_TOKENS: usize = 512;
+/// fastembed's `OUTPUT_TYPE_PRECEDENCE`: the output the pooling reads.
+const OUTPUTS: &[OutputKey] = &[
+    OutputKey::OnlyOne,
+    OutputKey::ByName("text_embeds"),
+    OutputKey::ByName("last_hidden_state"),
+    OutputKey::ByName("sentence_embedding"),
+];
 const CACHE_DIR_ENV: &str = "MEMORYOS_MODEL_CACHE";
 const QUERY_PREFIX: &str = "query: ";
 /// Inputs are padded to the longest in a batch and truncated at 512 tokens, so the output tensor
@@ -27,7 +50,7 @@ const UNIT_NORM_TOLERANCE: f32 = 1e-3;
 /// fastembed gives `HF_HOME` priority over the cache directory, and reads `HF_ENDPOINT` and
 /// `HF_TOKEN` for the download.
 pub struct LocalEmbedder {
-    engine: Engine<TextEmbedding>,
+    engine: Engine<E5>,
 }
 
 impl LocalEmbedder {
@@ -76,14 +99,73 @@ pub(crate) fn environment() -> Result<Environment> {
         .map_err(|e| Error::Provider(format!("cannot start ONNX Runtime: {e}")))
 }
 
-fn load_model(cache_dir: PathBuf) -> Result<TextEmbedding> {
-    // Without PreferCPU, ort registers CoreML on macOS, so vectors would depend on the machine.
-    let options = TextInitOptions::new(MODEL)
-        .with_environment(environment()?)
-        .with_cache_dir(cache_dir)
-        .with_show_download_progress(false)
-        .with_auto_device(AutoDevicePolicy::PreferCPU);
-    TextEmbedding::try_new(options).map_err(|e| provider_error("model load failed", &e))
+/// The embedding model as `fastembed::TextEmbedding::try_new` loads it, on a session built here so
+/// its tokenizer model can be shared with the reranker's.
+struct E5 {
+    session: Session,
+    tokenizer: Tokenizer,
+    needs_token_type_ids: bool,
+}
+
+fn load_model(cache_dir: PathBuf) -> Result<E5> {
+    let repo = session::repo(cache_dir, REPO, REVISION, PROVIDER)?;
+    let model_file = session::fetch(&repo, MODEL_FILE, PROVIDER)?;
+    let loaded = Load {
+        provider: PROVIDER,
+        model_file: &model_file,
+        tokenizer_files: session::tokenizer_files(&repo, PROVIDER)?,
+        max_length: MAX_TOKENS,
+        // Vectors are stored, so the embedder never takes a vocabulary that differs in any bit.
+        sharing: Sharing::Exact,
+        // fastembed's default: every core.
+        intra_threads: std::thread::available_parallelism().map_or(1, |cores| cores.get()),
+        execution_providers: &[],
+    }
+    .run()?;
+    Ok(E5 {
+        session: loaded.session,
+        tokenizer: loaded.tokenizer,
+        needs_token_type_ids: loaded.needs_token_type_ids,
+    })
+}
+
+impl E5 {
+    /// `TextEmbedding::embed` for one batch: the pooling of fastembed's `SingleBatchOutput`, then
+    /// fastembed's `normalize`.
+    fn embed_batch(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let batch = Batch::encode(&self.tokenizer, texts.to_vec(), PROVIDER)?;
+        let inputs = batch.inputs(self.needs_token_type_ids, PROVIDER)?;
+        let outputs = self
+            .session
+            .run(inputs)
+            .map_err(|e| provider_error("inference failed", &e))?
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect();
+        let output = SingleBatchOutput {
+            outputs,
+            attention_mask_array: batch.attention_mask,
+        };
+        let pooled = output
+            .select_and_pool_output(&OUTPUTS, Some(Pooling::Mean))
+            .map_err(|e| provider_error("inference failed", &e))?;
+        pooled
+            .rows()
+            .into_iter()
+            .map(|row| {
+                row.as_slice().map(normalize).ok_or_else(|| {
+                    Error::Provider(format!("{PROVIDER} returned a row that is not contiguous"))
+                })
+            })
+            .collect()
+    }
+}
+
+/// `fastembed::common::normalize`, which fastembed does not export.
+fn normalize(v: &[f32]) -> Vec<f32> {
+    let norm = (v.iter().map(|val| val * val).sum::<f32>()).sqrt();
+    let epsilon = 1e-12;
+    v.iter().map(|&val| val / (norm + epsilon)).collect()
 }
 
 fn provider_error(context: &str, error: &(dyn StdError + 'static)) -> Error {
@@ -160,10 +242,13 @@ trait Model: Send + 'static {
     fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
 }
 
-impl Model for TextEmbedding {
+impl Model for E5 {
     fn embed(&mut self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        TextEmbedding::embed(self, texts, Some(BATCH_SIZE))
-            .map_err(|e| provider_error("inference failed", &e))
+        let mut vectors = Vec::with_capacity(texts.len());
+        for batch in texts.chunks(BATCH_SIZE) {
+            vectors.extend(self.embed_batch(batch)?);
+        }
+        Ok(vectors)
     }
 }
 
@@ -207,6 +292,11 @@ impl<M: Model> Engine<M> {
         validate(inputs.len(), vectors)
     }
 }
+
+/// Checks against fastembed itself, with the real models, so it needs `integration-local`.
+#[cfg(all(test, feature = "integration-local"))]
+#[path = "fastembed_equivalence.rs"]
+mod fastembed_equivalence;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -323,8 +413,25 @@ mod tests {
 
     #[test]
     fn model_width_matches_the_schema() {
-        let info = TextEmbedding::get_model_info(&MODEL).unwrap();
+        let info = fastembed::TextEmbedding::get_model_info(&MODEL).unwrap();
         assert_eq!(info.dim, EMBEDDING_DIMS);
+    }
+
+    #[test]
+    fn model_files_and_settings_are_the_ones_fastembed_uses() {
+        let info = fastembed::TextEmbedding::get_model_info(&MODEL).unwrap();
+        assert_eq!(info.model_code, REPO);
+        assert_eq!(info.model_file, MODEL_FILE);
+        assert!(info.additional_files.is_empty());
+        assert!(info.output_key.is_none());
+        assert_eq!(
+            fastembed::TextEmbedding::get_default_pooling_method(&MODEL),
+            Some(Pooling::Mean)
+        );
+        assert!(matches!(
+            fastembed::TextEmbedding::get_quantization_mode(&MODEL),
+            fastembed::QuantizationMode::None
+        ));
     }
 
     #[test]

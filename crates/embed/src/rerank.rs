@@ -7,23 +7,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use fastembed::{
-    AutoDevicePolicy, RerankInitOptionsUserDefined, TextRerank, TokenizerFiles,
-    UserDefinedRerankingModel,
-};
-use hf_hub::api::sync::{ApiBuilder, ApiRepo};
-use hf_hub::{Repo, RepoType};
 use memoryos_core::{Error, Reranker, Result};
+use ort::ep::CPU;
+use ort::session::Session;
 use tokio::sync::Mutex;
 
 use crate::laya::Laya;
-use crate::local::{environment, model_cache_dir, provider_error_for};
+use crate::local::model_cache_dir;
 use crate::models::{Kind, RerankModel};
+use crate::session::{self, Batch, Load};
+use crate::tokenizer::{Sharing, Tokenizer};
 
 const PROVIDER: &str = "local reranker";
 /// Each (query, statement) pair is cut to this many tokens, the longer side first. Facts are short
 /// statements, and 512 made a recall of 20 long statements take 8.7 s, past the timeout.
-const MAX_TOKENS: usize = 256;
+pub(crate) const MAX_TOKENS: usize = 256;
 /// ONNX Runtime threads for one reranking call, see [`intra_threads`].
 const MAX_THREADS: usize = 8;
 /// How long a call waits for the one model before it gives up with [`Error::Busy`]. Recall gives a
@@ -67,11 +65,8 @@ impl Reranker for LocalReranker {
 }
 
 fn load_model(cache_dir: PathBuf, model: RerankModel) -> Result<Box<dyn Model>> {
-    let repo = repo(cache_dir, model)?;
-    let fetch = |file: &str| {
-        repo.get(file)
-            .map_err(|e| provider_error_for(PROVIDER, &format!("download of {file} failed"), &e))
-    };
+    let repo = session::repo(cache_dir, model.repo(), model.revision(), PROVIDER)?;
+    let fetch = |file: &str| session::fetch(&repo, file, PROVIDER);
     if model.kind() == Kind::Laya {
         let tokenizer = fetch("multilingual/tokenizer.json")?;
         return Ok(Box::new(Laya::load(
@@ -80,70 +75,51 @@ fn load_model(cache_dir: PathBuf, model: RerankModel) -> Result<Box<dyn Model>> 
             intra_threads(),
         )?));
     }
-    let read = |file: &str| {
-        let path = fetch(file)?;
-        std::fs::read(&path)
-            .map_err(|e| Error::Provider(format!("{PROVIDER} cannot read {}: {e}", path.display())))
-    };
-    let tokenizer_files = TokenizerFiles {
-        tokenizer_file: read("tokenizer.json")?,
-        config_file: read("config.json")?,
-        special_tokens_map_file: read("special_tokens_map.json")?,
-        tokenizer_config_file: read("tokenizer_config.json")?,
-    };
-    let onnx = UserDefinedRerankingModel::new(fetch(model.file())?, tokenizer_files);
-    // Without PreferCPU, ort registers CoreML on macOS.
-    let options = RerankInitOptionsUserDefined::new()
-        .with_environment(environment()?)
-        .with_max_length(MAX_TOKENS)
-        .with_auto_device(AutoDevicePolicy::PreferCPU)
-        .with_intra_threads(intra_threads());
-    let rerank = TextRerank::try_new_from_user_defined(onnx, options)
-        .map_err(|e| provider_error_for(PROVIDER, "model load failed", &e))?;
-    Ok(Box::new(rerank))
+    Ok(Box::new(load_cross_encoder(&repo, model)?))
+}
+
+pub(crate) fn load_cross_encoder(
+    repo: &hf_hub::api::sync::ApiRepo,
+    model: RerankModel,
+) -> Result<CrossEncoder> {
+    let model_file = session::fetch(repo, model.file(), PROVIDER)?;
+    let loaded = Load {
+        provider: PROVIDER,
+        model_file: &model_file,
+        tokenizer_files: session::tokenizer_files(repo, PROVIDER)?,
+        max_length: MAX_TOKENS,
+        // Takes the embedder's tokenizer model when the vocabulary is the same, see Sharing.
+        sharing: Sharing::SameFloat32,
+        intra_threads: intra_threads(),
+        // Without its arena, ONNX Runtime frees what a call allocated when the call ends. With it,
+        // the arena grew by every new input shape and never shrank: 561 MB after 5 recalls with
+        // bge-reranker-base.
+        execution_providers: &[CPU::default().with_arena_allocator(false).build()],
+    }
+    .run()?;
+    Ok(CrossEncoder {
+        session: loaded.session,
+        tokenizer: loaded.tokenizer,
+        needs_token_type_ids: loaded.needs_token_type_ids,
+    })
+}
+
+/// A cross-encoder as `fastembed::TextRerank` runs it: each (query, statement) pair tokenized as
+/// one input, and the first logit as its score.
+pub(crate) struct CrossEncoder {
+    session: Session,
+    pub(crate) tokenizer: Tokenizer,
+    needs_token_type_ids: bool,
 }
 
 /// Every core, as fastembed would use, is slower on a machine with efficiency cores: on a 10 core
 /// Apple M-series CPU, 10 pairs took a median 549 ms with 10 threads, 204 ms with 4 and 179 ms with
 /// 8. In the Linux container on that machine, 10 pairs took a median 254 to 279 ms with 8 and 293
 /// to 315 ms with 4, so 8 it is. Recalls rerank one at a time, so this is the most one recall takes.
-fn intra_threads() -> usize {
+pub(crate) fn intra_threads() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |cores| cores.get())
         .min(MAX_THREADS)
-}
-
-/// The Hugging Face settings fastembed uses for the embedder, so both models share one cache and
-/// one set of overrides.
-fn repo(cache_dir: PathBuf, model: RerankModel) -> Result<ApiRepo> {
-    let cache_dir = std::env::var("HF_HOME")
-        .map(PathBuf::from)
-        .unwrap_or(cache_dir);
-    let endpoint =
-        std::env::var("HF_ENDPOINT").unwrap_or_else(|_| "https://huggingface.co".to_owned());
-    let token = std::env::var("HF_TOKEN")
-        .ok()
-        .map(|token| token.trim().to_owned())
-        .filter(|token| !token.is_empty())
-        .or_else(default_token);
-    let api = ApiBuilder::new()
-        .with_cache_dir(cache_dir)
-        .with_endpoint(endpoint)
-        .with_token(token)
-        .with_progress(false)
-        .build()
-        .map_err(|e| provider_error_for(PROVIDER, "cannot set up the download", &e))?;
-    Ok(api.repo(Repo::with_revision(
-        model.repo().to_owned(),
-        RepoType::Model,
-        model.revision().to_owned(),
-    )))
-}
-
-/// The token `huggingface-cli login` writes. `Cache::default` panics without a home directory.
-fn default_token() -> Option<String> {
-    let has_home = std::env::var_os("HOME").is_some() || std::env::var_os("USERPROFILE").is_some();
-    has_home.then(|| hf_hub::Cache::default().token()).flatten()
 }
 
 /// A score the caller cannot compare would reorder recall at random, so nothing is taken on trust.
@@ -173,20 +149,22 @@ impl Model for Box<dyn Model> {
     }
 }
 
-impl Model for TextRerank {
+impl Model for CrossEncoder {
+    /// One batch for every pair, in input order.
     fn score(&mut self, query: &str, statements: &[String]) -> Result<Vec<f32>> {
-        let documents: Vec<&str> = statements.iter().map(String::as_str).collect();
-        // One batch for every pair. fastembed returns them best first, so put them back in order.
-        let ranked = self
-            .rerank(query, documents, false, Some(statements.len()))
-            .map_err(|e| provider_error_for(PROVIDER, "inference failed", &e))?;
-        let mut scores = vec![f32::NAN; statements.len()];
-        for result in ranked {
-            if let Some(slot) = scores.get_mut(result.index) {
-                *slot = result.score;
-            }
-        }
-        Ok(scores)
+        let pairs: Vec<(&str, &str)> = statements.iter().map(|s| (query, s.as_str())).collect();
+        let batch = Batch::encode(&self.tokenizer, pairs, PROVIDER)?;
+        let inputs = batch.inputs(self.needs_token_type_ids, PROVIDER)?;
+        let failed = |e: &dyn std::fmt::Display| {
+            Error::Provider(format!("{PROVIDER} inference failed: {e}"))
+        };
+        let outputs = self.session.run(inputs).map_err(|e| failed(&e))?;
+        let logits = outputs
+            .get("logits")
+            .ok_or_else(|| failed(&"the model has no logits output"))?
+            .try_extract_array::<f32>()
+            .map_err(|e| failed(&e))?;
+        Ok(logits.slice(ndarray::s![.., 0]).iter().copied().collect())
     }
 }
 

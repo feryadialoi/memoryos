@@ -10,8 +10,12 @@ mod local;
 mod models;
 #[cfg(feature = "local")]
 mod rerank;
+#[cfg(feature = "local")]
+mod session;
 #[cfg(feature = "test-embedder")]
 mod test_embedder;
+#[cfg(feature = "local")]
+mod tokenizer;
 
 #[cfg(feature = "local")]
 pub use local::LocalEmbedder;
