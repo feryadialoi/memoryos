@@ -1430,11 +1430,13 @@ async fn vector_search_returns_full_limit_under_a_selective_filter_on_the_hnsw_i
     assert!((found[0].score - 0.8192).abs() < 0.1, "{}", found[0].score);
 
     // Control: same plan settings without iterative scan. Proves the assertion above is meaningful.
+    // pgvector 1.0 turns iterative scan on by default (strict_order), so the control turns it off.
     let mut tx = db.admin.begin().await?;
     for sql in [
         "SET LOCAL ROLE memoryos_app",
         "SET LOCAL enable_sort = off",
         "SET LOCAL enable_seqscan = off",
+        "SET LOCAL hnsw.iterative_scan = off",
     ] {
         sqlx::query(AssertSqlSafe(sql)).execute(&mut *tx).await?;
     }
