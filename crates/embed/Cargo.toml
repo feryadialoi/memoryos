@@ -8,7 +8,7 @@ license.workspace = true
 
 [features]
 default = ["local"]
-local = ["dep:dirs", "dep:fastembed", "dep:hf-hub", "dep:ort", "dep:tokenizers"]
+local = ["dep:dirs", "dep:fastembed", "dep:hf-hub", "dep:ndarray", "dep:ort", "dep:serde", "dep:serde_json", "dep:tokenizers"]
 # A deterministic embedder for tests. The release image builds without it, see the Dockerfile.
 test-embedder = []
 # Enables tests/local.rs and tests/rerank.rs, which download the 481 MB embedding model and the
@@ -22,8 +22,13 @@ dirs = { version = "6", optional = true }
 fastembed = { version = "7.6", default-features = false, features = ["hf-hub-rustls-tls", "ort-download-binaries-rustls-tls"], optional = true }
 # The same version and features fastembed uses, for the reranker download.
 hf-hub = { version = "0.5", default-features = false, features = ["ureq", "rustls-tls"], optional = true }
-# The versions and features fastembed uses, for Laya, which fastembed cannot run.
+# The version fastembed uses, for the batches its pooling reads.
+ndarray = { version = "0.17", optional = true }
+# The versions and features fastembed uses. The models run on sessions built here, so the embedder
+# and a cross-encoder can share one tokenizer model, see src/tokenizer.rs.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["ndarray", "std", "api-24"], optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 tokenizers = { version = "0.23.2", default-features = false, features = ["onig"], optional = true }
 tokio.workspace = true
 tracing.workspace = true
