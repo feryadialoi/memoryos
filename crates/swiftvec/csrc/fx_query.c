@@ -150,6 +150,7 @@ static int fx_knn(vec0_vtab *p, int column, struct Array *arrayRowidsIn, struct 
   *handled = 0;
   int rc = fx_get(p, &x);
   if (rc != SQLITE_OK || !x || !fx_column_ok(col)) return rc;
+  if ((rc = fx_flush(p)) != SQLITE_OK) return rc;
   rc = fx_exists(p, &exists);
   if (rc != SQLITE_OK || !exists) return rc;
   while (x->cols[c] != column) c++;
@@ -323,11 +324,14 @@ static void fx_vec_index(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
   if (rc == SQLITE_OK && x) {
     rc = sqlite3_exec(db, "SAVEPOINT fx_vec_index", NULL, NULL, NULL);
     if (rc == SQLITE_OK) {
-      rc = fx_exists(p, &exists);
+      x->state = 0;
+      rc = fx_flush(p);
+      if (rc == SQLITE_OK) rc = fx_exists(p, &exists);
       if (rc == SQLITE_OK && !exists) rc = fx_create(p, x);
       if (rc == SQLITE_OK) rc = fx_write_state(p, x);
       if (rc == SQLITE_OK) rc = fx_fill(p, x, n, &left);
       if (rc != SQLITE_OK) sqlite3_exec(db, "ROLLBACK TO fx_vec_index", NULL, NULL, NULL);
+      x->state = 0;
       fx_finalize(p);
       int brc = sqlite3_exec(db, "RELEASE fx_vec_index", NULL, NULL, NULL);
       if (rc == SQLITE_OK) rc = brc;

@@ -16,6 +16,12 @@
 ** the stamp of the copy, the copy is what that transaction sees, whoever wrote last and whatever
 ** was rolled back. Otherwise only the blocks whose stamps differ are read again.
 **
+** Within a transaction the codes of written rows are collected per block and stored before the
+** commit (xSync) or before the next search on this connection, whichever comes first. A rollback to
+** a savepoint can undo rows whose codes are waiting, or codes that were stored for rows that stay.
+** So every block remembers when it was last written and stored, and what a rollback may have
+** touched is computed again from the vectors that are really in the table.
+**
 ** An index that is created on a table that already has rows covers them gradually: rows in blocks
 ** [fill_next, fill_end) are not indexed yet and are searched the way stock sqlite-vec does.
 */
@@ -48,6 +54,16 @@ typedef struct fx_side {
 
 enum { FX_S_EXISTS, FX_S_GET, FX_S_PUT, FX_S_BLOCKS, FX_S_BLOCK_PUT, FX_S_CHUNKS, FX_S_COUNT };
 
+/* A block written in the current transaction. */
+typedef struct fx_dirty {
+  i64 block;
+  u32 written, stored;            /* values of fx_index.clock */
+  int waiting;                    /* the block needs a new stamp, and its codes must be stored */
+  int recompute;                  /* codes come from the table, not from here */
+  u8 *codes[VEC0_MAX_VECTOR_COLUMNS]; /* cap rows, or NULL */
+  u8 *set[VEC0_MAX_VECTOR_COLUMNS];   /* cap bits: rows present in codes */
+} fx_dirty;
+
 typedef struct fx_index {
   sqlite3_stmt *stmt[FX_S_COUNT];
   sqlite3_stmt *codes[VEC0_MAX_VECTOR_COLUMNS];
@@ -63,6 +79,13 @@ typedef struct fx_index {
   fx_block *kb[VEC0_MAX_VECTOR_COLUMNS];
   fx_side *side;
   float *tmp;
+  /* the current write transaction */
+  int state;                      /* 0 unknown, 1 no index, 2 index, transforms and fill range known */
+  u32 clock;
+  u32 *savepoints;                /* clock at which savepoint i was opened */
+  int nsavepoints;
+  fx_dirty *dirty;
+  int ndirty, capdirty, nbuffers, last;
 } fx_index;
 
 static int fx_column_ok(const struct VectorColumnDefinition *c) {
@@ -103,6 +126,24 @@ static vec0_vtab *fx_find(fx_registry *r, const char *name) {
   return p;
 }
 
+static void fx_dirty_drop(fx_index *x, fx_dirty *d) {
+  int had = 0;
+  for (int c = 0; c < x->ncols; c++) {
+    had |= d->codes[c] != NULL;
+    sqlite3_free(d->codes[c]);
+    sqlite3_free(d->set[c]);
+    d->codes[c] = d->set[c] = NULL;
+  }
+  x->nbuffers -= had;
+}
+/* Forgets the transaction: it was committed or rolled back as a whole. */
+static void fx_txn_end(fx_index *x) {
+  if (!x) return;
+  for (int i = 0; i < x->ndirty; i++) fx_dirty_drop(x, &x->dirty[i]);
+  if (x->capdirty > 64) { sqlite3_free(x->dirty); x->dirty = NULL; x->capdirty = 0; }
+  x->ndirty = x->nsavepoints = x->state = x->last = 0;
+}
+
 static void fx_free(vec0_vtab *p) {
   if (p->fx_registry) {
     vec0_vtab **at = &p->fx_registry->first;
@@ -113,6 +154,9 @@ static void fx_free(vec0_vtab *p) {
   fx_index *x = p->fx;
   if (!x) return;
   fx_finalize(p);
+  fx_txn_end(x);
+  sqlite3_free(x->dirty);
+  sqlite3_free(x->savepoints);
   fx_forget(x);
   for (int c = 0; c < x->ncols; c++) sqlite3_free(x->kb[c]);
   sqlite3_free(x->side);
@@ -136,7 +180,7 @@ static int fx_get(vec0_vtab *p, fx_index **out) {
     fx_index *x = sqlite3_malloc(sizeof(*x));
     if (!x) return SQLITE_NOMEM;
     memset(x, 0, sizeof(*x));
-    x->tmp = sqlite3_malloc64(dim * 4 * 3);
+    x->tmp = sqlite3_malloc64(dim * 4 * 4);
     if (!x->tmp) { sqlite3_free(x); return SQLITE_NOMEM; }
     x->ncols = n;
     memcpy(x->cols, cols, sizeof(cols));
@@ -519,6 +563,7 @@ static int fx_drop(vec0_vtab *p) {
   if (rc != SQLITE_OK || !x) return rc;
   rc = fx_exists(p, &exists);
   fx_finalize(p);
+  fx_txn_end(x);
   if (rc != SQLITE_OK || !exists) return rc;
   for (int c = 0; c < x->ncols && rc == SQLITE_OK; c++)
     rc = fx_exec(p, sqlite3_mprintf("DROP TABLE " FX_CODES_NAME, p->schemaName, p->tableName, x->cols[c]));
@@ -609,19 +654,7 @@ static int fx_write_state(vec0_vtab *p, fx_index *x) {
   return rc != SQLITE_OK ? rc : fx_get_int(p, "fill_end", &x->fill_end);
 }
 
-static int fx_put_codes(vec0_vtab *p, int column, i64 id, const u8 *codes, int n) {
-  sqlite3_stmt *s = NULL;
-  int rc = fx_prepare(p, sqlite3_mprintf("INSERT OR REPLACE INTO " FX_CODES_NAME "(id, codes) VALUES (?1, ?2)",
-                                         p->schemaName, p->tableName, column), &s);
-  if (rc != SQLITE_OK) return rc;
-  sqlite3_bind_int64(s, 1, id);
-  if (codes) sqlite3_bind_blob(s, 2, codes, n, SQLITE_STATIC);
-  else sqlite3_bind_zeroblob(s, 2, n);
-  sqlite3_step(s);
-  return sqlite3_finalize(s);
-}
-
-/* Indexes the rows of one block that was written before the index existed. */
+/* Computes the codes of a whole block from the vectors in the table. */
 static int fx_fill_block(vec0_vtab *p, fx_index *x, i64 block) {
   i64 first = fx_first_chunk(x, block), last = first + x->chunks_per_block - 1;
   int rc = SQLITE_OK, any = 0;
@@ -685,15 +718,149 @@ static int fx_fill(vec0_vtab *p, fx_index *x, i64 n, i64 *left) {
   return rc;
 }
 
+/* Codes are collected for at most this many blocks at a time. */
+#define FX_BUFFERS 8
+
+/* Stores the waiting codes of one block: whole groups of 8 rows, completed from the table. */
+static int fx_store(vec0_vtab *p, fx_index *x, fx_dirty *d) {
+  int rc = SQLITE_OK;
+  d->waiting = 0;
+  d->stored = ++x->clock;
+  if (d->recompute) {
+    fx_dirty_drop(x, d);
+    d->recompute = 0;
+    /* A block that lost its last row still needs its stamp. */
+    rc = fx_fill_block(p, x, d->block);
+    return rc != SQLITE_OK ? rc : fx_touch(p, d->block);
+  }
+  i64 first = fx_first_chunk(x, d->block);
+  for (int c = 0; c < x->ncols && rc == SQLITE_OK; c++) {
+    if (!d->codes[c]) continue;
+    size_t row = FX_ROW_BYTES(x->t[c].dim);
+    sqlite3_stmt *get = NULL, *put = NULL;
+    rc = fx_prepare(p, sqlite3_mprintf("SELECT codes FROM " FX_CODES_NAME " WHERE id = ?1", p->schemaName, p->tableName, x->cols[c]), &get);
+    if (rc == SQLITE_OK) rc = fx_prepare(p, sqlite3_mprintf("INSERT OR REPLACE INTO " FX_CODES_NAME "(id, codes) VALUES (?1, ?2)", p->schemaName, p->tableName, x->cols[c]), &put);
+    for (int g = 0; g < x->cap / 8 && rc == SQLITE_OK; g++) {
+      u8 set = d->set[c][g];
+      if (!set) continue;
+      u8 *codes = d->codes[c] + (size_t)g * 8 * row;
+      i64 id = fx_codes_id(p, first, 0) + g;
+      if (set != 0xff) {
+        sqlite3_bind_int64(get, 1, id);
+        if (sqlite3_step(get) == SQLITE_ROW) {
+          const u8 *old = sqlite3_column_blob(get, 0);
+          if ((size_t)sqlite3_column_bytes(get, 0) != row * 8) { rc = SQLITE_CORRUPT; break; }
+          for (int i = 0; i < 8; i++) if (!(set >> i & 1)) memcpy(codes + i * row, old + i * row, row);
+        }
+        if ((rc = sqlite3_reset(get)) != SQLITE_OK) break;
+      }
+      sqlite3_bind_int64(put, 1, id);
+      sqlite3_bind_blob(put, 2, codes, (int)(row * 8), SQLITE_STATIC);
+      sqlite3_step(put);
+      rc = sqlite3_reset(put);
+    }
+    sqlite3_finalize(get);
+    sqlite3_finalize(put);
+  }
+  fx_dirty_drop(x, d);
+  return rc != SQLITE_OK ? rc : fx_touch(p, d->block);
+}
+
+/* Learns, once per transaction, whether there is an index and which blocks it covers. */
+static int fx_txn_state(vec0_vtab *p, fx_index *x) {
+  int exists, rc;
+  if (x->state) return SQLITE_OK;
+  if ((rc = fx_exists(p, &exists)) != SQLITE_OK) return rc;
+  if (exists && (rc = fx_write_state(p, x)) != SQLITE_OK) return rc;
+  x->state = exists ? 2 : 1;
+  return SQLITE_OK;
+}
+
+/* Stores everything that is waiting. Called before a commit and before a search. */
+static int fx_flush(vec0_vtab *p) {
+  fx_index *x = p->fx;
+  int rc = SQLITE_OK, any = 0;
+  if (!x || !x->ndirty) return SQLITE_OK;
+  if ((rc = fx_txn_state(p, x)) != SQLITE_OK) return rc;
+  for (int i = 0; i < x->ndirty && rc == SQLITE_OK; i++) {
+    fx_dirty *d = &x->dirty[i];
+    if (!d->waiting) continue;
+    if (x->state != 2 || (d->block >= x->fill_next && d->block < x->fill_end)) {
+      /* The index, or its coverage of this block, was rolled back. */
+      fx_dirty_drop(x, d);
+      d->waiting = d->recompute = 0;
+      d->stored = ++x->clock;
+      continue;
+    }
+    rc = fx_store(p, x, d);
+    /* The transaction may go on after a failed search, so the work must stay noted. */
+    if (rc != SQLITE_OK) d->waiting = d->recompute = 1;
+    any = 1;
+  }
+  if (rc == SQLITE_OK && any && x->fill_next < x->fill_end) rc = fx_fill(p, x, FX_FILL_PER_WRITE, NULL);
+  return rc;
+}
+
+static int fx_savepoint(vec0_vtab *p, int n) {
+  fx_index *x = p->fx;
+  if (!x) return SQLITE_OK;
+  if (n >= x->nsavepoints) {
+    u32 *s = sqlite3_realloc64(x->savepoints, ((sqlite3_uint64)n + 1) * sizeof(u32));
+    if (!s) return SQLITE_NOMEM;
+    /* Outer savepoints this table was not told about were opened before its first write. */
+    for (int i = x->nsavepoints; i < n; i++) s[i] = 0;
+    x->savepoints = s;
+    x->nsavepoints = n + 1;
+  }
+  x->savepoints[n] = x->clock;
+  return SQLITE_OK;
+}
+static void fx_rollback_to(vec0_vtab *p, int n) {
+  fx_index *x = p->fx;
+  if (!x) return;
+  u32 since = n < x->nsavepoints ? x->savepoints[n] : 0;
+  x->state = 0;
+  for (int i = 0; i < x->ndirty; i++) {
+    fx_dirty *d = &x->dirty[i];
+    if (d->written <= since && d->stored <= since) continue;
+    fx_dirty_drop(x, d);
+    d->waiting = d->recompute = 1;
+    d->written = ++x->clock;
+  }
+}
+
+static int fx_dirty_get(fx_index *x, i64 block, fx_dirty **out) {
+  if (x->last < x->ndirty && x->dirty[x->last].block == block) { *out = &x->dirty[x->last]; return SQLITE_OK; }
+  /* Sorted by block. */
+  int a = 0, b = x->ndirty;
+  while (a < b) { int c = (a + b) / 2; if (x->dirty[c].block < block) a = c + 1; else b = c; }
+  if (a == x->ndirty || x->dirty[a].block != block) {
+    if (x->ndirty == x->capdirty) {
+      int cap = x->capdirty * 2 + 16;
+      fx_dirty *d = sqlite3_realloc64(x->dirty, (sqlite3_uint64)cap * sizeof(fx_dirty));
+      if (!d) return SQLITE_NOMEM;
+      x->dirty = d;
+      x->capdirty = cap;
+    }
+    memmove(x->dirty + a + 1, x->dirty + a, (size_t)(x->ndirty - a) * sizeof(fx_dirty));
+    memset(&x->dirty[a], 0, sizeof(fx_dirty));
+    x->dirty[a].block = block;
+    x->ndirty++;
+  }
+  x->last = a;
+  *out = &x->dirty[a];
+  return SQLITE_OK;
+}
+
 /* Called after a row was inserted, changed or deleted. vectors[i] is the new value of vector
 ** column i, or NULL where it did not change; vectors itself is NULL for a delete. */
 static int fx_row_written(vec0_vtab *p, i64 chunk_id, i64 offset, void *const *vectors) {
   fx_index *x;
-  int exists, rc = fx_get(p, &x);
+  fx_dirty *d;
+  int rc = fx_get(p, &x);
   if (rc != SQLITE_OK || !x) return rc;
-  rc = fx_exists(p, &exists);
-  if (rc != SQLITE_OK) return rc;
-  if (!exists) {
+  if ((rc = fx_txn_state(p, x)) != SQLITE_OK) return rc;
+  if (x->state == 1) {
     /* Look only when a chunk is started, and only when there may be enough rows. */
     if (!vectors || offset != 0) return SQLITE_OK;
     i64 n = 0;
@@ -705,47 +872,38 @@ static int fx_row_written(vec0_vtab *p, i64 chunk_id, i64 offset, void *const *v
     if (rc == SQLITE_OK) rc = brc;
     if (rc != SQLITE_OK || n < FX_MIN_ROWS) return rc;
     rc = fx_create(p, x);
+    x->state = 0;
+    if (rc == SQLITE_OK) rc = fx_txn_state(p, x);
     if (rc != SQLITE_OK) return rc;
   }
-  rc = fx_write_state(p, x);
-  if (rc != SQLITE_OK) return rc;
   i64 block = fx_block_of(x, chunk_id);
   if (block >= x->fill_next && block < x->fill_end) return fx_fill(p, x, FX_FILL_PER_WRITE, NULL);
-  if (vectors)
-    for (int c = 0; c < x->ncols; c++) {
-      int col = x->cols[c];
-      if (!vectors[col]) continue;
-      size_t row = FX_ROW_BYTES(x->t[c].dim);
-      u8 *code = sqlite3_malloc64(row);
-      if (!code) return SQLITE_NOMEM;
-      float *raw = sqlite3_malloc64((sqlite3_uint64)x->t[c].dim * 4);
-      if (!raw) { sqlite3_free(code); return SQLITE_NOMEM; }
-      memcpy(raw, vectors[col], (size_t)x->t[c].dim * 4);
-      fx_encode_row(&p->vector_columns[col], &x->t[c], x->tmp, raw, code);
-      sqlite3_free(raw);
-      i64 id = fx_codes_id(p, chunk_id, offset);
-      char name[32];
-      sqlite3_snprintf(sizeof(name), name, "_fxcodes%02d", col);
-      char *table = sqlite3_mprintf("%s%s", p->tableName, name);
-      sqlite3_blob *b = NULL;
-      if (!table) rc = SQLITE_NOMEM;
-      else {
-        rc = sqlite3_blob_open(p->db, p->schemaName, table, "codes", id, 1, &b);
-        if (rc == SQLITE_ERROR) { /* no such row yet */
-          sqlite3_blob_close(b);
-          b = NULL;
-          rc = fx_put_codes(p, col, id, NULL, (int)(row * 8));
-          if (rc == SQLITE_OK) rc = sqlite3_blob_open(p->db, p->schemaName, table, "codes", id, 1, &b);
-        }
-      }
-      if (rc == SQLITE_OK) rc = sqlite3_blob_write(b, code, (int)row, (int)(offset % 8 * row));
-      int brc = sqlite3_blob_close(b);
-      if (rc == SQLITE_OK) rc = brc;
-      sqlite3_free(table);
-      sqlite3_free(code);
-      if (rc != SQLITE_OK) return rc;
+  if ((rc = fx_dirty_get(x, block, &d)) != SQLITE_OK) return rc;
+  d->written = ++x->clock;
+  d->waiting = 1;
+  if (!vectors || d->recompute) return SQLITE_OK;
+  int slot = fx_slot(p, x, chunk_id, offset);
+  for (int c = 0; c < x->ncols; c++) {
+    const float *v = vectors[x->cols[c]];
+    if (!v) continue;
+    size_t row = FX_ROW_BYTES(x->t[c].dim);
+    if (!d->codes[c]) {
+      int had = 0;
+      for (int i = 0; i < x->ncols; i++) had |= d->codes[i] != NULL;
+      d->codes[c] = sqlite3_malloc64(row * x->cap);
+      d->set[c] = sqlite3_malloc64(x->cap / 8);
+      x->nbuffers += !had && d->codes[c];
+      if (!d->codes[c] || !d->set[c]) return SQLITE_NOMEM;
+      memset(d->codes[c], 0, row * x->cap);
+      memset(d->set[c], 0, x->cap / 8);
     }
-  rc = fx_touch(p, block);
-  if (rc == SQLITE_OK && x->fill_next < x->fill_end) rc = fx_fill(p, x, FX_FILL_PER_WRITE, NULL);
+    float *raw = x->tmp + 3 * x->t[c].dim; /* values from SQL may be unaligned */
+    memcpy(raw, v, (size_t)x->t[c].dim * 4);
+    fx_encode_row(&p->vector_columns[x->cols[c]], &x->t[c], x->tmp, raw, d->codes[c] + slot * row);
+    d->set[c][slot >> 3] |= (u8)(1 << (slot & 7));
+  }
+  if (x->nbuffers > FX_BUFFERS)
+    for (int i = 0; i < x->ndirty && rc == SQLITE_OK; i++)
+      if (x->dirty[i].waiting && x->dirty[i].codes[0] && x->dirty[i].block != block) rc = fx_store(p, x, &x->dirty[i]);
   return rc;
 }

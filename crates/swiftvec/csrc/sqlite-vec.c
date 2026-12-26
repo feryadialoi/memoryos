@@ -9388,7 +9388,8 @@ static int vec0Begin(sqlite3_vtab *pVTab) {
 static int vec0Sync(sqlite3_vtab *pVTab) {
   UNUSED_PARAMETER(pVTab);
   vec0_vtab *p = (vec0_vtab *)pVTab;
-  fx_finalize(p); /* swiftvec */
+  int rc = fx_flush(p); /* swiftvec */
+  fx_finalize(p);
   if (p->stmtLatestChunk) {
     sqlite3_finalize(p->stmtLatestChunk);
     p->stmtLatestChunk = NULL;
@@ -9409,14 +9410,25 @@ static int vec0Sync(sqlite3_vtab *pVTab) {
     sqlite3_finalize(p->stmtRowidsGetChunkPosition);
     p->stmtRowidsGetChunkPosition = NULL;
   }
-  return SQLITE_OK;
+  return rc;
 }
 static int vec0Commit(sqlite3_vtab *pVTab) {
-  UNUSED_PARAMETER(pVTab);
+  fx_txn_end(((vec0_vtab *)pVTab)->fx); /* swiftvec */
   return SQLITE_OK;
 }
 static int vec0Rollback(sqlite3_vtab *pVTab) {
+  fx_txn_end(((vec0_vtab *)pVTab)->fx); /* swiftvec */
+  return SQLITE_OK;
+}
+/* swiftvec */
+static int vec0Savepoint(sqlite3_vtab *pVTab, int n) { return fx_savepoint((vec0_vtab *)pVTab, n); }
+static int vec0Release(sqlite3_vtab *pVTab, int n) {
   UNUSED_PARAMETER(pVTab);
+  UNUSED_PARAMETER(n);
+  return SQLITE_OK;
+}
+static int vec0RollbackTo(sqlite3_vtab *pVTab, int n) {
+  fx_rollback_to((vec0_vtab *)pVTab, n);
   return SQLITE_OK;
 }
 
@@ -9441,9 +9453,9 @@ static sqlite3_module vec0Module = {
     /* xRollback     */ vec0Rollback,
     /* xFindFunction */ 0,
     /* xRename       */ 0, // https://github.com/asg017/sqlite-vec/issues/43
-    /* xSavepoint    */ 0,
-    /* xRelease      */ 0,
-    /* xRollbackTo   */ 0,
+    /* xSavepoint    */ vec0Savepoint,
+    /* xRelease      */ vec0Release,
+    /* xRollbackTo   */ vec0RollbackTo,
     /* xShadowName   */ vec0ShadowName,
 #if SQLITE_VERSION_NUMBER >= 3044000
     /* xIntegrity    */ 0, // https://github.com/asg017/sqlite-vec/issues/44
