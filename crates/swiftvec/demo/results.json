@@ -1,0 +1,160 @@
+{
+ "updated": "2026-12-26T17:40Z",
+ "needs": [
+  {
+   "title": "Access to huggingface.co",
+   "detail": "MemoryOS reads text with a model called multilingual-e5-small, which is stored there, and this workspace can't reach that site. Until it can, tests use public vectors of real arXiv paper titles made with a different model. I'll send you an approval card for this; approving it is all you need to do.",
+   "done": false
+  },
+  {
+   "title": "A name for the add-on",
+   "detail": "The working name is swiftvec. I haven't checked whether it is free on the three package sites. Please tell me the name you want in our chat.",
+   "done": false
+  },
+  {
+   "title": "Accounts on crates.io, PyPI and npm",
+   "detail": "These are the sites Rust, Python and JavaScript developers install from. Without accounts I will finish the packages and leave them unpublished. Please don't paste passwords or keys into the chat.",
+   "done": false
+  },
+  {
+   "title": "Optional: about $20 to rent an ARM machine",
+   "detail": "The $20 is an estimate. It would let me measure the engine on the kind of processor used in Macs, phones and many cloud servers. Nothing else waits for it.",
+   "done": false
+  }
+ ],
+ "checks": [
+  {
+   "id": "vs-memoryos",
+   "name": "Faster than MemoryOS's search today",
+   "target": "at least 1,000 times",
+   "value": null,
+   "met": null,
+   "note": "One million real papers, same machine."
+  },
+  {
+   "id": "vs-sqlite-vec",
+   "name": "Faster than sqlite-vec's own search",
+   "target": "at least 50 times",
+   "value": null,
+   "met": null,
+   "note": "One million real papers, same machine."
+  },
+  {
+   "id": "time-1m",
+   "name": "One search among a million items",
+   "target": "under 10 ms",
+   "value": "12.4 ms typical, 26.5 ms slowest",
+   "met": false,
+   "note": "200 searches with no filter, one processor core, while other jobs were running on the machine. Fastest: 5.3 ms."
+  },
+  {
+   "id": "found",
+   "name": "Finds the right items",
+   "target": "at least 98% of the exact results",
+   "value": "100% on average, 100% in the worst search",
+   "met": true,
+   "note": "True top 50 of 200 real questions, compared with an exact search. A separate hidden test set is still to come."
+  },
+  {
+   "id": "filters",
+   "name": "Exact answers with owner and date filters",
+   "target": "no wrong or missing item",
+   "value": null,
+   "met": null,
+   "note": "With filters, typical searches took 2 to 11 ms at one million items. The answers have not been compared with an exact search at that size yet."
+  },
+  {
+   "id": "kill",
+   "name": "Nothing lost when the process is killed mid-write",
+   "target": "no lost item in any kill",
+   "value": null,
+   "met": null,
+   "note": null
+  },
+  {
+   "id": "upstream-tests",
+   "name": "sqlite-vec's own tests pass",
+   "target": "all of them",
+   "value": "91 pass, 4 skipped",
+   "met": true,
+   "note": "The original sqlite-vec skips the same number. Apps that use it can switch without rewriting anything."
+  },
+  {
+   "id": "server-1k",
+   "name": "Real MemoryOS server with 1,000 items",
+   "target": "same answers, not slower than today",
+   "value": null,
+   "met": null,
+   "note": null
+  },
+  {
+   "id": "server-100k",
+   "name": "Real MemoryOS server with 100,000 items",
+   "target": "same answers, faster than today",
+   "value": null,
+   "met": null,
+   "note": null
+  },
+  {
+   "id": "server-1m",
+   "name": "Real MemoryOS server with 1,000,000 items",
+   "target": "same answers, faster than today",
+   "value": null,
+   "met": null,
+   "note": null
+  }
+ ],
+ "engines": {
+  "rows": 1000000,
+  "note": "Real arXiv papers, all engines on one machine. Shorter bars are better.",
+  "list": [
+   {
+    "name": "New engine",
+    "what": "Inside SQLite",
+    "ours": true,
+    "median_ms": null,
+    "cpu_ms": null,
+    "found_pct": null,
+    "worst_pct": null
+   },
+   {
+    "name": "sqlite-vec 0.1.9",
+    "what": "Its own search, inside SQLite",
+    "median_ms": null,
+    "cpu_ms": null,
+    "found_pct": null,
+    "worst_pct": null
+   },
+   {
+    "name": "MemoryOS today",
+    "what": "Compares every item, inside SQLite",
+    "median_ms": null,
+    "cpu_ms": null,
+    "found_pct": null,
+    "worst_pct": null
+   },
+   {
+    "name": "pgvector",
+    "what": "Inside PostgreSQL",
+    "median_ms": null,
+    "cpu_ms": null,
+    "found_pct": null,
+    "worst_pct": null
+   },
+   {
+    "name": "usearch",
+    "what": "A separate library, no database",
+    "median_ms": null,
+    "cpu_ms": null,
+    "found_pct": null,
+    "worst_pct": null
+   }
+  ]
+ },
+ "log": [
+  {
+   "date": "2026-12-26T17:40Z",
+   "text": "First version of the engine works, and you can try it on this page. It finds every right item in the first test at one million, but at 12.4 ms it is not under 10 ms yet. MemoryOS itself does not use it yet."
+  }
+ ]
+}
