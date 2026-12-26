@@ -1,0 +1,15 @@
+[package]
+name = "swiftvec"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0"
+description = "sqlite-vec with an exact search index: the same SQL, about two orders of magnitude faster at a million vectors"
+# The name is a working title, see docs/adr/0009-swiftvec.md.
+publish = false
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+libsqlite3-sys = { version = "0.39.1", features = ["bundled"] }
