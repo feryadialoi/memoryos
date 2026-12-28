@@ -21,6 +21,7 @@ mod links;
 mod pages;
 mod reflect;
 mod rows;
+mod size;
 mod sqlite;
 mod store_impl;
 mod transfer;

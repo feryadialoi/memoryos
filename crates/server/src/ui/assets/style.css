@@ -480,6 +480,10 @@ a.btn.primary { color: var(--panel); }
 .sign-in-card code { font: 12.5px var(--mono); padding: 1px 5px; background: var(--panel-2); border-radius: 5px; }
 .sign-in-mark { width: 44px; height: 44px; margin-bottom: 12px; }
 .sign-in-card .sign-in-problem { padding: 9px 12px; background: var(--red-soft); color: var(--red); border-radius: 8px; font-size: 13px; }
+.privacy { margin-top: 14px; font-size: 12.5px; color: var(--ink-2); text-align: left; }
+.privacy summary { cursor: pointer; text-align: center; color: var(--ink-3); }
+.privacy ul { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 6px; }
+.space-meter { display: block; width: 100%; height: 10px; margin: 12px 0 0; }
 .sign-in-button { width: 100%; margin-top: 22px; padding: 10px 14px; }
 .sign-in-card .help { font-size: 12.5px; color: var(--ink-3); }
 .account-button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 8px; margin-top: auto; border-radius: 8px; color: var(--ink-2); }

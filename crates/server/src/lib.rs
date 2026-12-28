@@ -8,6 +8,7 @@ mod client_address;
 mod cloud;
 pub mod config;
 pub mod error;
+mod limits;
 mod local_server;
 mod mcp;
 mod middleware;

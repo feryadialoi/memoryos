@@ -20,6 +20,7 @@ use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::config::{Config, RerankerMode};
 use crate::error::ApiError;
+use crate::limits::PersonLimits;
 use crate::rate_limit::{AddressLimiter, FailedAuthLimiter, RateLimiter, SIGN_IN};
 use crate::readiness::{warm_up, warm_up_embedder, ModelReadiness, WarmUpTiming};
 use crate::service::Services;
@@ -36,6 +37,8 @@ pub struct AppState {
     pub(crate) services: Arc<Services>,
     pub(crate) metrics: Metrics,
     pub(crate) limiter: Arc<RateLimiter>,
+    /// `None` when this server has no accounts.
+    pub(crate) limits: Option<Arc<PersonLimits>>,
     pub(crate) failed_auth: Arc<FailedAuthLimiter>,
     /// The header in which the proxy names the client.
     pub(crate) client_ip_header: Option<String>,
@@ -113,8 +116,13 @@ pub async fn serve(
                 observed.rerank_finished(list, outcome)
             }));
     }
+    let limits = config
+        .accounts
+        .as_ref()
+        .map(|settings| Arc::new(PersonLimits::new(settings.limits)));
     let services = Services {
         store,
+        limits: limits.clone(),
         retriever: Arc::new(retriever),
         committer: HostCommitter::new(memory_store.clone(), embedder.clone())
             .with_single_valued(config.single_valued.clone()),
@@ -150,6 +158,7 @@ pub async fn serve(
         services: Arc::new(services),
         metrics,
         limiter: Arc::new(RateLimiter::new(config.rate_limit_rps)),
+        limits,
         failed_auth: Arc::new(FailedAuthLimiter::new()),
         client_ip_header: config.client_ip_header,
         readiness,

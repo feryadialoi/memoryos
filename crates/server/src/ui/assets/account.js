@@ -7,6 +7,7 @@ const CLOUD = document.documentElement.hasAttribute("data-cloud");
 
 const SIGN_IN_PROBLEMS = {
   closed: "Sign-up is closed right now. Your Google account has no MemoryOS account yet.",
+  full: "Many people signed up today, so new accounts are paused. Please try again tomorrow.",
   unverified: "Google has not verified the email of that account. Verify it with Google, then try again.",
   expired: "That sign-in took too long or was already used. Please try again.",
   failed: "Signing in with Google did not work. Please try again.",
@@ -64,7 +65,13 @@ function renderSignIn() {
     signInProblem && h("p", { class: "sign-in-problem", role: "alert" }, signInProblem),
     pendingInvite() && h("p", { class: "sign-in-invite" }, "You are invited to a team. Sign in to see the invite."),
     h("a", { class: "btn primary sign-in-button", href: "/auth/google/login" }, "Continue with Google"),
-    h("p", { class: "help" }, "MemoryOS receives your name and email from Google, and nothing else.")));
+    h("p", { class: "help" }, "MemoryOS receives your name and email from Google, and nothing else."),
+    h("details", { class: "privacy" }, h("summary", {}, "What is stored, and who can read it"),
+      h("ul", {},
+        h("li", {}, "Stored: what your agents and you save, with its history and the text it came from, your name and email, and which computers and browsers you connected."),
+        h("li", {}, "Other people cannot read it. In a team, its members read what is saved to that team."),
+        h("li", {}, "It is not encrypted against whoever runs this server. They can technically read it, so do not save secrets here."),
+        h("li", {}, "On your account page you can download everything, or delete your account with all of your memory. Backups of the server can hold deleted data for up to 14 days.")))));
 }
 
 function openAccount() {
@@ -170,6 +177,7 @@ function renderAccount() {
         session.id === here ? "This browser" : `${lastUsed(session.last_used_at)}, signed in ${date(session.created_at)}`,
         session.id !== here && h("button", { class: "btn", onclick: () => changeAccount(`/sessions/${session.id}`, { method: "DELETE" }, "That browser is signed out") }, "Sign out"))),
       h("p", { class: "account-foot" }, h("button", { class: "btn", onclick: everywhere }, "Sign out everywhere"))),
+    spaceCard("Space"),
     h("section", { class: "card" }, h("h2", {}, "Your data"),
       accountRow("Download your memory", "One file with everything stored about you: facts with their history, pages, insights and notes.",
         h("a", { class: "btn", href: "/account/export", download: "" }, "Download")),
@@ -187,6 +195,24 @@ const ROLES = {
   member: ["Member", "Reads the memory and saves to it"],
 };
 let team = null;
+
+// "Space": how much of a memory is used. Asked for when its page is drawn, so nothing else waits.
+function spaceCard(title, slug) {
+  const card = h("section", { class: "card", hidden: true });
+  accountCall(`/space${slug ? `?team=${slug}` : ""}`).then((space) => {
+    if (!space) return;
+    const size = (bytes) => (bytes < 1e6 ? "less than 1 MB" : `${Math.round(bytes / 1e6).toLocaleString()} MB`);
+    const share = Math.min(1, space.used_bytes / space.max_bytes);
+    const full = share >= 1;
+    append(card, [h("h2", {}, title),
+      h("meter", { class: "space-meter", min: 0, max: 1, high: 0.9, optimum: 0, value: share, "aria-label": title }),
+      h("p", { class: "help" }, `${size(space.used_bytes)} of ${size(space.max_bytes)} used.`,
+        full ? " It is full, so nothing more is saved. Reading, download and deleting still work."
+          : share >= 0.9 && " When it is full, nothing more is saved until you delete something.")]);
+    card.removeAttribute("hidden");
+  }).catch(() => { /* The page works without it, and its other calls report real failures. */ });
+  return card;
+}
 
 const teamOf = (scope) => (CLOUD && account?.teams.find((item) => TEAM_SPACE + item.slug === scope)) || null;
 // Everything outside a team is the person's own to review.
@@ -347,6 +373,7 @@ function renderTeam() {
       h("div", { id: "new-invite", class: "steps" }),
       team.invites.map((open) => accountRow(`Open invite as ${ROLES[open.role][0].toLowerCase()}`, `From ${open.invited_by}, works until ${until(open.expires_at)}`,
         h("button", { class: "btn", onclick: () => changeTeam(`/invites/${open.id}`, { method: "DELETE" }, "The invite is withdrawn") }, "Withdraw")))),
+    spaceCard("Space", team.slug),
     h("section", { class: "card" }, h("h2", {}, "Use it with your agents"),
       h("div", { class: "steps" },
         h("p", {}, "Put this in a file named .memoryos.toml in a project. Agents working there then also read the team's memory:"),

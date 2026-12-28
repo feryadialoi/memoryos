@@ -49,7 +49,7 @@ actually run. States: `todo`, `doing`, `done`, `blocked`, `removed`.
 | Gate | State | Proof |
 |---|---|---|
 | Static checks | done | Lead on 6467518: fmt and clippy clean. `cargo deny` reported ok by T15, not re-run since |
-| Recall latency | not met | 1M facts in one scope: recall p95 385 ms at 1 client on a busy 3.8 GiB VM. Small scopes not measured. Stopped by the user |
+| Recall latency | not met | 1M facts in one scope: recall p95 385 ms at 1 client on a busy 3.8 GiB VM. 200 people with 1,000 facts each, without models: p95 at most 24 ms at 1 client, 178 ms at 8 and 501 ms at 32. See `docs/loadtest-results.md` |
 | Staleness | done | `memoryos-eval` on a real server: 32 of 32, scripted commits with no model |
 | Poisoning | done | `memoryos-eval` on a real server: 30 of 30, 0 leaks, 30 purges restored the truth. Covers external against agent trust with scripted commits, not whether a model obeys planted text |
 | Isolation | done | Lead on 6467518: 535 tests pass, including two-tenant integration tests on real Postgres. The restored server gave another tenant no facts |
@@ -133,3 +133,10 @@ Teams (ADR 0012, specs/teams.md):
 - `MemoryStore` is unchanged. `Retriever` gains `recall_across` and `candidates_across`.
 - Postgres migration 0009 adds `teams`, `team_members` and `team_invites`. Rollback is in the runbook.
 - Recall, candidates and `GET /v1/insights` gain `scopes_skipped`, left out when empty.
+
+Limits (ADR 0013, specs/cloud-limits.md):
+
+- `MemoryStore` is unchanged. `Store` gains `memory_bytes`. No migration.
+- New error code `memory_full` (403), and `space` in `GET /v1/import`.
+- `MEMORYOS_RATE_LIMIT_RPS` no longer applies to the keys of people, who share `MEMORYOS_PERSON_RPS`.
+- `deploy/loadtest` builds again and has shape `d`, many people with 1,000 facts each.

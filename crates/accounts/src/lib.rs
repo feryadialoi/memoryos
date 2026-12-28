@@ -38,6 +38,8 @@ pub enum Error {
     EmailNotVerified,
     #[error("sign-up is closed")]
     SignupClosed,
+    #[error("all new accounts of today are taken")]
+    SignupFull,
     #[error("not found")]
     NotFound,
     /// The person may not do this in the team. The text is shown to them.
@@ -56,18 +58,33 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Who may create an account.
 #[derive(Debug, Clone)]
-pub enum Signup {
-    Open,
-    /// Only these addresses, in lowercase.
-    Closed(Vec<String>),
+pub struct Signup {
+    /// Always, in lowercase.
+    pub emails: Vec<String>,
+    /// Anyone else, up to this many in 24 hours. `None` while sign-up is closed.
+    pub open_per_day: Option<i64>,
 }
 
 impl Signup {
-    fn allows(&self, email: &str) -> bool {
-        match self {
-            Self::Open => true,
-            Self::Closed(emails) => emails.contains(&email.to_lowercase()),
+    /// Called in the transaction that creates the account.
+    async fn admit(&self, tx: &mut PgConnection, email: &str) -> Result<()> {
+        if self.emails.contains(&email.to_lowercase()) {
+            return Ok(());
         }
+        let per_day = self.open_per_day.ok_or(Error::SignupClosed)?;
+        // One at a time, so several cannot take the last place.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('memoryos signup', 0))")
+            .execute(&mut *tx)
+            .await?;
+        let today: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM users WHERE created_at > now() - interval '24 hours'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if today >= per_day {
+            return Err(Error::SignupFull);
+        }
+        Ok(())
     }
 }
 
@@ -275,9 +292,7 @@ impl Accounts {
         if let Some(id) = known {
             return Ok(id);
         }
-        if !self.signup.allows(&identity.email) {
-            return Err(Error::SignupClosed);
-        }
+        self.signup.admit(tx, &identity.email).await?;
         let id = Uuid::now_v7();
         sqlx::query("INSERT INTO users (id, email, display_name) VALUES ($1, $2, $3)")
             .bind(id)
@@ -560,14 +575,6 @@ mod tests {
         for bad in ["", "https://a.b", "//a.b", "/\\a.b", "/a\nb", "a"] {
             assert!(!is_local_path(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn closed_signup_ignores_the_case_of_an_address() {
-        let closed = Signup::Closed(vec!["ada@example.com".into()]);
-        assert!(closed.allows("Ada@Example.com"));
-        assert!(!closed.allows("eve@example.com"));
-        assert!(Signup::Open.allows("eve@example.com"));
     }
 
     #[test]

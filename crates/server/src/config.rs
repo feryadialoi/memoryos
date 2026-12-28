@@ -167,6 +167,24 @@ pub struct AccountsConfig {
     pub signup: Signup,
     /// The public URL is https, so cookies are Secure.
     pub secure: bool,
+    pub limits: LimitSettings,
+}
+
+/// What one person may use (specs/cloud-limits.md).
+#[derive(Debug, Clone, Copy)]
+pub struct LimitSettings {
+    pub memory_max_bytes: i64,
+    pub person_rps: u32,
+    pub person_parallel: usize,
+}
+
+fn limits(get: &impl Fn(&str) -> Option<String>) -> ConfigResult<LimitSettings> {
+    let megabytes: u32 = number(get, "MEMORYOS_MEMORY_MAX_MB", 100)?;
+    Ok(LimitSettings {
+        memory_max_bytes: i64::from(megabytes) * 1_000_000,
+        person_rps: number(get, "MEMORYOS_PERSON_RPS", 30)?,
+        person_parallel: number(get, "MEMORYOS_PERSON_PARALLEL", 4)?,
+    })
 }
 
 const GOOGLE_ISSUER: &str = "https://accounts.google.com";
@@ -216,23 +234,31 @@ fn accounts_from(
         },
         signup: signup(get)?,
         secure,
+        limits: limits(get)?,
     }))
 }
 
 fn signup(get: &impl Fn(&str) -> Option<String>) -> ConfigResult<Signup> {
     let mode = get("MEMORYOS_SIGNUP").unwrap_or_else(|| "closed".into());
-    match mode.trim().to_ascii_lowercase().as_str() {
-        "open" => Ok(Signup::Open),
-        "closed" => Ok(Signup::Closed(
-            get("MEMORYOS_SIGNUP_EMAILS")
-                .unwrap_or_default()
-                .split(',')
-                .map(|email| email.trim().to_lowercase())
-                .filter(|email| !email.is_empty())
-                .collect(),
-        )),
-        _ => Err("MEMORYOS_SIGNUP must be open or closed".into()),
-    }
+    let open_per_day = match mode.trim().to_ascii_lowercase().as_str() {
+        "open" => Some(i64::from(number::<u32>(
+            get,
+            "MEMORYOS_SIGNUP_PER_DAY",
+            50,
+        )?)),
+        "closed" => None,
+        _ => return Err("MEMORYOS_SIGNUP must be open or closed".into()),
+    };
+    let emails = get("MEMORYOS_SIGNUP_EMAILS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|email| email.trim().to_lowercase())
+        .filter(|email| !email.is_empty())
+        .collect();
+    Ok(Signup {
+        emails,
+        open_per_day,
+    })
 }
 
 fn reranker_mode(get: &impl Fn(&str) -> Option<String>) -> ConfigResult<RerankerMode> {
@@ -358,15 +384,14 @@ mod tests {
         let signup = |extra: &[(&str, &str)]| {
             accounts_with(extra).map(|config| config.accounts.expect("on").signup)
         };
-        assert!(matches!(signup(&[]), Ok(Signup::Closed(emails)) if emails.is_empty()));
-        let listed = signup(&[("MEMORYOS_SIGNUP_EMAILS", "Ada@example.com, ,b@c.d")]);
-        assert!(
-            matches!(listed, Ok(Signup::Closed(emails)) if emails == ["ada@example.com", "b@c.d"])
-        );
-        assert!(matches!(
-            signup(&[("MEMORYOS_SIGNUP", "open")]),
-            Ok(Signup::Open)
-        ));
+        let none = signup(&[]).expect("closed");
+        assert!(none.emails.is_empty() && none.open_per_day.is_none());
+        let emails = ("MEMORYOS_SIGNUP_EMAILS", "Ada@example.com, ,b@c.d");
+        let listed = signup(&[emails]).expect("closed");
+        assert_eq!(listed.emails, ["ada@example.com", "b@c.d"]);
+        let open = signup(&[emails, ("MEMORYOS_SIGNUP", "open")]).expect("open");
+        assert_eq!(open.open_per_day, Some(50));
+        assert_eq!(open.emails.len(), 2);
         assert!(signup(&[("MEMORYOS_SIGNUP", "yes")]).is_err());
     }
 

@@ -18,6 +18,8 @@ const TEAM_TENANT_PREFIX: &str = "t_";
 const TEAM_SPACE_PREFIX: &str = "team.";
 const INVITE_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 const MAX_TEAMS_PER_USER: i64 = 50;
+/// Each team has a memory of its own, so without this a person could have 50 times the room of one.
+const MAX_OWNED_TEAMS: i64 = 5;
 const MAX_MEMBERS: i64 = 200;
 const MAX_OPEN_INVITES: i64 = 50;
 const OWNERS_ONLY: &str = "only an owner of the team can do this";
@@ -243,7 +245,7 @@ async fn require_room(
     }
 }
 
-/// Taken before any team's row, by whatever changes how many teams a person is in.
+/// Taken before any team's row, by whatever changes how many teams a person is in or owns.
 async fn lock_person(tx: &mut PgConnection, user: Uuid) -> Result<()> {
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
         .bind(user)
@@ -260,6 +262,17 @@ async fn require_room_for_a_team(tx: &mut PgConnection, user: Uuid) -> Result<()
         user,
         MAX_TEAMS_PER_USER,
         "you are already in 50 teams, which is the most one person can be in",
+    )
+    .await
+}
+
+async fn require_few_owned(tx: &mut PgConnection, user: Uuid, problem: &'static str) -> Result<()> {
+    require_room(
+        tx,
+        "SELECT count(*) FROM team_members WHERE user_id = $1 AND role = 'owner'",
+        user,
+        MAX_OWNED_TEAMS,
+        problem,
     )
     .await
 }
@@ -305,6 +318,12 @@ impl Accounts {
         }
         let mut tx = self.pool.begin().await?;
         require_room_for_a_team(&mut tx, user).await?;
+        require_few_owned(
+            &mut tx,
+            user,
+            "you own 5 teams already, the most a person can",
+        )
+        .await?;
         let team: Option<Team> = sqlx::query_as(
             "INSERT INTO teams (id, slug, name) VALUES ($1, $2, $3) \
              ON CONFLICT (slug) DO NOTHING RETURNING id, slug, name, created_at",
@@ -369,12 +388,23 @@ impl Accounts {
 
     pub async fn change_role(&self, me: Uuid, slug: &str, user: Uuid, role: Role) -> Result<()> {
         let mut tx = self.pool.begin().await?;
+        if role == Role::Owner {
+            lock_person(&mut tx, user).await?;
+        }
         let locked = lock(&mut tx, slug, me).await?;
         locked.needs(Role::Owner)?;
         let team = locked.team.id;
         let before = role_of(&mut tx, team, user).await?.ok_or(Error::NotFound)?;
         if before == Role::Owner && role != Role::Owner {
             keep_an_owner(&mut tx, team, user).await?;
+        }
+        if role == Role::Owner && before != Role::Owner {
+            require_few_owned(
+                &mut tx,
+                user,
+                "they own 5 teams already, the most a person can",
+            )
+            .await?;
         }
         sqlx::query("UPDATE team_members SET role = $3 WHERE team_id = $1 AND user_id = $2")
             .bind(team)

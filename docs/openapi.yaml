@@ -616,6 +616,13 @@ paths:
                   counts:
                     type: object
                     additionalProperties: { type: integer }
+                  space:
+                    description: How much of the account's memory is used. Null without a limit
+                    type: [object, "null"]
+                    required: [used_bytes, max_bytes]
+                    properties:
+                      used_bytes: { type: integer }
+                      max_bytes: { type: integer }
         default: { $ref: "#/components/responses/Error" }
     post:
       summary: >-
@@ -914,7 +921,11 @@ components:
                 type: object
                 required: [code, message]
                 properties:
-                  code: { type: string }
+                  code:
+                    type: string
+                    description: >-
+                      `memory_full` (403) on anything that saves means the memory of that person or team
+                      is at its limit. Reading and deleting still work
                   message: { type: string }
   schemas:
     Trust: { type: string, enum: [external, agent, user, system] }

@@ -10,7 +10,7 @@ use rand::rngs::SmallRng;
 use rand::seq::SliceRandom;
 use rand::{Rng, SeedableRng};
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{Connection, PgConnection, Row};
+use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use uuid::Uuid;
 
 use crate::data::{self, ScopeSpec, Topics, Vocab, HUB_EDGES};
@@ -43,7 +43,7 @@ pub async fn run(options: &Options) -> Res<()> {
     println!("shape {}: {total} facts in {} scopes", options.shape, specs.len());
 
     let mut admin = PgConnection::connect(&options.admin_url).await?;
-    sqlx::query(&format!("CREATE DATABASE {}", ident(&options.database)?))
+    sqlx::query(AssertSqlSafe(format!("CREATE DATABASE {}", ident(&options.database)?)))
         .execute(&mut admin)
         .await?;
     let url = database_url(&options.admin_url, &options.database);
@@ -64,10 +64,10 @@ pub async fn run(options: &Options) -> Res<()> {
     sqlx::query("SET session_replication_role = DEFAULT")
         .execute(&mut *conn)
         .await?;
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "SET maintenance_work_mem = '{}'",
         options.maintenance_work_mem.replace('\'', "")
-    ))
+    )))
     .execute(&mut *conn)
     .await?;
     sqlx::query("SET max_parallel_maintenance_workers = 7")
@@ -75,7 +75,7 @@ pub async fn run(options: &Options) -> Res<()> {
         .await?;
     for (name, definition) in &indexes {
         let started = Instant::now();
-        sqlx::query(definition).execute(&mut *conn).await?;
+        sqlx::query(AssertSqlSafe(definition.as_str())).execute(&mut *conn).await?;
         println!("index {name} in {:.0}s", started.elapsed().as_secs_f64());
     }
     let started = Instant::now();
@@ -117,7 +117,7 @@ async fn drop_indexes(conn: &mut PgConnection) -> Res<Vec<(String, String)>> {
     for row in rows {
         let name: String = row.try_get("indexname")?;
         let definition: String = row.try_get("indexdef")?;
-        sqlx::query(&format!("DROP INDEX \"{name}\"")).execute(&mut *conn).await?;
+        sqlx::query(AssertSqlSafe(format!("DROP INDEX \"{name}\""))).execute(&mut *conn).await?;
         indexes.push((name, definition));
     }
     // HNSW last, so a failed build costs the least.

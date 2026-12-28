@@ -17,6 +17,7 @@ mod accounts;
 mod api;
 mod authorization;
 mod cloud;
+mod cloud_limits;
 mod common;
 mod contract;
 mod insights;

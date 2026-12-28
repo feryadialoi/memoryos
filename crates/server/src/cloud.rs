@@ -22,6 +22,7 @@ use crate::app::AppState;
 use crate::auth::Caller;
 use crate::cli;
 use crate::error::{ApiError, ApiResult};
+use crate::limits::Space;
 use crate::routes::ApiJson;
 
 #[derive(Serialize, Deserialize)]
@@ -29,6 +30,7 @@ pub struct ImportState {
     embedding_model: String,
     /// Rows of the account per table.
     counts: BTreeMap<String, i64>,
+    space: Option<Space>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,7 +61,12 @@ pub async fn describe_import(
 ) -> ApiResult<Json<ImportState>> {
     may_import(&state, &caller)?;
     let counts = state.services.store.count_rows(&caller.ctx).await?;
+    let space = match &state.limits {
+        Some(limits) => limits.space(&state.services.store, &caller.ctx).await?,
+        None => None,
+    };
     Ok(Json(ImportState {
+        space,
         embedding_model: EMBEDDING_MODEL.to_owned(),
         counts: counts
             .into_iter()
@@ -81,6 +88,7 @@ pub async fn import_rows(
         )));
     }
     refuse_team_spaces(&request.rows)?;
+    state.services.require_space(&caller).await?;
     let imported = state
         .services
         .store
@@ -176,7 +184,11 @@ fn cannot_read(error: memoryos_core::Error) -> String {
 }
 
 async fn copy(store: &Store, tenant: &str, account: Account) -> Result<(), String> {
-    let model = account.state().await?.embedding_model;
+    let ImportState {
+        embedding_model: model,
+        space,
+        ..
+    } = account.state().await?;
     if model != EMBEDDING_MODEL {
         return Err(format!(
             "the server searches with {model} and this program with {EMBEDDING_MODEL}. Run \
@@ -187,12 +199,31 @@ async fn copy(store: &Store, tenant: &str, account: Account) -> Result<(), Strin
         tenant: tenant.to_owned(),
         actor: "cloud import".into(),
     };
+    if let Some(space) = space {
+        let size = store.memory_bytes(&ctx).await.map_err(cannot_read)?;
+        require_fit(size, space)?;
+    }
     let (sender, lines) = mpsc::channel(EXPORT_BUFFER_LINES);
     let mut copy = Copy::new(account);
     let (read, sent) = tokio::join!(store.export_tenant(&ctx, sender), copy.take(lines));
     sent?;
     read.map_err(cannot_read)?;
     copy.compare().await
+}
+
+/// Compared with all the account can hold and not with what is left of it, because an import that
+/// continues finds its own rows there. The server refuses rows when the account does become full.
+fn require_fit(size: i64, space: Space) -> Result<(), String> {
+    if size <= space.max_bytes {
+        return Ok(());
+    }
+    // Rounded up, so it never reads as if it fits.
+    let megabytes = |bytes: i64| bytes / 1_000_000 + i64::from(bytes % 1_000_000 > 0);
+    Err(format!(
+        "the memory of this computer is {} MB and an account holds {} MB. Nothing was sent",
+        megabytes(size),
+        megabytes(space.max_bytes)
+    ))
 }
 
 /// The line that counts what was sent, shown only to a person watching.

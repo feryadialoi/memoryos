@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use sqlx::{AssertSqlSafe, PgConnection};
 use uuid::Uuid;
 
+use crate::size::bytes_sql;
 use crate::{db, PgStore, TENANT_TABLES};
 
 /// The links between facts, sent after all facts, because a fact can point at one sent later.
@@ -128,6 +129,16 @@ impl PgStore {
         };
         tx.commit().await.map_err(refused)?;
         Ok(imported)
+    }
+
+    /// What the tenant holds in bytes, text and vectors together. See `size.rs`.
+    pub async fn memory_bytes(&self, ctx: &RequestContext) -> Result<i64> {
+        let mut tx = self.tenant_tx(ctx).await?;
+        sqlx::query_scalar(AssertSqlSafe(bytes_sql()))
+            .bind(&ctx.tenant)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)
     }
 
     /// Rows of the tenant per table, in the order of an export.

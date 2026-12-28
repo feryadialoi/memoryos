@@ -17,15 +17,15 @@ const SECRET_WORD: &str = "zanzibar";
 const TEAM: &str = "shared:team.alpha";
 
 /// A person with one browser and one computer.
-struct Human {
+pub struct Human {
     browser: Browser,
-    agent: Key,
-    admin: Key,
-    id: Uuid,
+    pub agent: Key,
+    pub admin: Key,
+    pub id: Uuid,
 }
 
 impl Human {
-    async fn new(setup: &Setup, name: &str) -> Self {
+    pub async fn new(setup: &Setup, name: &str) -> Self {
         let mut browser = setup.sign_in(&Person::named(name)).await;
         let (agent, admin) = setup.device(&mut browser).await;
         let id = uuid_at(&setup.account(&mut browser).await, "/user/id");
@@ -37,7 +37,7 @@ impl Human {
         }
     }
 
-    async fn ask(&mut self, setup: &Setup, method: &str, path: &str, body: Value) -> Reply {
+    pub async fn ask(&mut self, setup: &Setup, method: &str, path: &str, body: Value) -> Reply {
         let body = (!body.is_null()).then_some(body);
         setup.page(&mut self.browser, method, path, body).await
     }
@@ -48,7 +48,7 @@ impl Human {
         reply.json()
     }
 
-    async fn refused(
+    pub async fn refused(
         &mut self,
         setup: &Setup,
         method: &str,
@@ -66,12 +66,12 @@ impl Human {
         reply.text
     }
 
-    async fn create(&mut self, setup: &Setup, slug: &str) {
+    pub async fn create(&mut self, setup: &Setup, slug: &str) {
         let body = json!({"name": slug.to_uppercase(), "slug": slug});
         self.must(setup, "POST", "/account/teams", body).await;
     }
 
-    async fn invite(&mut self, setup: &Setup, slug: &str, role: &str) -> String {
+    pub async fn invite(&mut self, setup: &Setup, slug: &str, role: &str) -> String {
         let path = format!("/account/teams/{slug}/invites");
         let made = self.must(setup, "POST", &path, json!({"role": role})).await;
         made["invite"].as_str().expect("invite").to_owned()
@@ -111,7 +111,7 @@ async fn tenant(setup: &Setup, slug: &str) -> String {
     format!("t_{}", id.simple())
 }
 
-async fn ok(
+pub async fn ok(
     server: &Server,
     method: &str,
     path: &str,

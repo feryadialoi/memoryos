@@ -356,11 +356,22 @@ pub async fn authenticate(
         Ok(caller) => caller,
         Err(error) => return error.into_response(),
     };
-    if let Err(wait) = state.limiter.check(caller.key.id) {
-        return ApiError::rate_limited(wait.as_secs_f64().ceil().max(1.0) as u64).into_response();
+    if let Err(error) = count_request(&state, &caller) {
+        return error.into_response();
     }
     request.extensions_mut().insert(caller);
     next.run(request).await
+}
+
+/// A person's keys share one budget. Any other key has its own.
+fn count_request(state: &AppState, caller: &Caller) -> ApiResult<()> {
+    if let (Some(limits), Some(person)) = (&state.limits, personal_user(&caller.ctx.tenant)) {
+        return limits.count_request(person);
+    }
+    state
+        .limiter
+        .check(caller.key.id)
+        .map_err(|wait| ApiError::rate_limited(wait.as_secs_f64().ceil().max(1.0) as u64))
 }
 
 /// Unknown only where no connection was made, as in a test of the router alone.

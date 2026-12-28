@@ -9,6 +9,7 @@ use sqlx::{AssertSqlSafe, Column, Row, SqliteConnection, TypeInfo, ValueRef};
 use tokio::sync::mpsc::Sender;
 
 use super::{db, SqliteStore};
+use crate::size::bytes_sql;
 use crate::transfer::{first_line, last_line};
 use crate::TENANT_TABLES;
 
@@ -45,6 +46,16 @@ impl SqliteStore {
         // A closed receiver no longer matters: this was the last line.
         let _ = lines.send(last_line(counts)).await;
         Ok(())
+    }
+
+    /// What the tenant holds in bytes, text and vectors together. See `size.rs`.
+    pub async fn memory_bytes(&self, ctx: &RequestContext) -> Result<i64> {
+        let mut tx = self.tenant_tx(ctx).await?;
+        sqlx::query_scalar(AssertSqlSafe(bytes_sql()))
+            .bind(&ctx.tenant)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(db)
     }
 }
 

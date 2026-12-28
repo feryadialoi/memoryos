@@ -195,7 +195,10 @@ struct Cloud {
 
 impl Cloud {
     async fn new() -> Self {
-        let setup = Setup::open().await;
+        Self::of(Setup::open().await).await
+    }
+
+    async fn of(setup: Setup) -> Self {
         let mut ada = setup.sign_in(&Person::named("Ada")).await;
         let (agent, admin) = setup.device(&mut ada).await;
         let tenant = tenant_of(&setup.account(&mut ada).await);
@@ -377,6 +380,27 @@ async fn an_import_continues_where_it_stopped() {
     let done = computer.import().await;
     assert!(done.success, "{}{}", done.stdout, done.stderr);
     assert_eq!(cloud.rows().await, here);
+}
+
+// spec: cloud-limits.R-002
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_too_big_for_an_account_is_not_sent() {
+    let small = [("MEMORYOS_SIGNUP", "open"), ("MEMORYOS_MEMORY_MAX_MB", "1")];
+    let cloud = Cloud::of(Setup::with(&small).await).await;
+    let computer = Computer::new(Backend::Sqlite).await;
+    computer.fill().await;
+    for _ in 0..11 {
+        let body = json!({"scope": SCOPE, "source": "test", "content": "long notes ".repeat(9_000),
+            "facts": [{"statement": "Ada likes tea", "predicate": "likes",
+                "subject": {"name": "Ada", "kind": "person"}}]});
+        computer.call("POST", "/v1/commits", body).await;
+    }
+    computer.log_in(&cloud.setup.server.url, &cloud.admin);
+    let refused = computer.import().await;
+    assert!(!refused.success);
+    let expected = "is 2 MB and an account holds 1 MB. Nothing was sent";
+    assert!(refused.stderr.contains(expected), "{}", refused.stderr);
+    assert!(cloud.rows().await.values().all(Vec::is_empty));
 }
 
 // spec: cloud-import.R-005 cloud-import.AC-005 cloud-import.R-006

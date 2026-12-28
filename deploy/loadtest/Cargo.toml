@@ -17,7 +17,8 @@ async-trait = "0.1"
 chrono = "0.4"
 rand = { version = "0.8", features = ["small_rng"] }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["postgres", "runtime-tokio", "uuid"] }
+# The version of the workspace: only one copy of SQLite can be linked.
+sqlx = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c", default-features = false, features = ["postgres", "runtime-tokio", "uuid"] }
 tokio = { version = "1", features = ["full"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v7"] }
@@ -29,3 +30,8 @@ strip = "none"
 
 [profile.release.build-override]
 strip = "none"
+
+# As in the workspace.
+[patch.crates-io]
+sqlx = { git = "https://github.com/launchbadge/sqlx", rev = "10462fa4414c6c7f1ed1d39bb31678e3b726878c" }
+

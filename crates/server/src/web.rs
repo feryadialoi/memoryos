@@ -19,7 +19,7 @@ use axum::routing::{any, delete, get, post, put};
 use axum::{Extension, Form, Json, Router};
 use memoryos_accounts::token::is_secret_shaped;
 use memoryos_accounts::{device_label, Accounts, Error, Role, SignedIn, SESSION_TTL};
-use memoryos_core::RequestContext;
+use memoryos_core::{RequestContext, Scope};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -29,6 +29,7 @@ use uuid::Uuid;
 use crate::app::{AppState, MAX_BODY_BYTES};
 use crate::auth::{client_address, key_token, with_memberships, Caller};
 use crate::error::{ApiError, ApiResult};
+use crate::limits::Space;
 use crate::rate_limit::AddressLimiter;
 use crate::routes::{ApiJson, ApiPath, ApiQuery};
 use crate::ui;
@@ -61,6 +62,7 @@ pub fn router(state: &AppState, web: Web, served: Router<AppState>) -> Router<Ap
         .route("/account/devices/{id}", delete(revoke_device))
         .route("/account/delete", post(delete_account))
         .route("/account/teams", post(create_team))
+        .route("/account/space", get(space))
         .route("/account/teams/{slug}", get(team).delete(delete_team))
         .route(
             "/account/teams/{slug}/members/{user}",
@@ -147,10 +149,9 @@ async fn require_session(
     let signed_in = session(&web, &headers)
         .await?
         .ok_or_else(|| ApiError::signed_out("sign in first"))?;
-    state
-        .limiter
-        .check(signed_in.user.id)
-        .map_err(|wait| ApiError::rate_limited(wait.as_secs_f64().ceil().max(1.0) as u64))?;
+    if let Some(limits) = &state.limits {
+        limits.count_request(signed_in.user.id)?;
+    }
     request.extensions_mut().insert(signed_in);
     let mut response = next.run(request).await;
     response
@@ -286,6 +287,7 @@ async fn finish_sign_in(
 fn sign_in_failed(web: &Web, error: &Error) -> Response {
     let reason = match error {
         Error::SignupClosed => "closed",
+        Error::SignupFull => "full",
         Error::EmailNotVerified => "unverified",
         Error::InvalidFlow => "expired",
         _ => "failed",
@@ -309,6 +311,29 @@ async fn account(
         "devices": web.accounts.devices(me.user.id).await?,
         "teams": web.accounts.memberships(me.user.id).await?,
     })))
+}
+
+#[derive(Deserialize)]
+struct SpaceQuery {
+    team: Option<String>,
+}
+
+/// How much of the person's own memory is used, or of a team they are in.
+async fn space(
+    State(state): State<AppState>,
+    Extension(me): Extension<SignedIn>,
+    ApiQuery(query): ApiQuery<SpaceQuery>,
+) -> ApiResult<Json<Option<Space>>> {
+    let caller = with_memberships(&state, Caller::signed_in(&me)).await?;
+    let memory = match query.team {
+        None => &caller,
+        Some(slug) => caller.within(&Scope::shared(format!("team.{slug}")))?,
+    };
+    let Some(limits) = &state.limits else {
+        return Ok(Json(None));
+    };
+    let space = limits.space(&state.services.store, &memory.ctx).await?;
+    Ok(Json(space))
 }
 
 fn signed_out_response(web: &Web) -> Response {

@@ -491,7 +491,8 @@ T34 to T36.
 | `Provider` (the embedder failed) | 502 | `provider_error` |
 | `Storage`, `Internal` | 500 | `internal` (details logged, never returned) |
 | No or bad token | 401 | `unauthorized` |
-| Rate limited | 429 | `rate_limited` |
+| Rate limited, or a person has too many requests running | 429 | `rate_limited` |
+| Memory of a person or team is full | 403 | `memory_full` |
 | Body over the limit | 413 | `payload_too_large` |
 | Wrong method | 405 | `method_not_allowed` |
 | Request timed out | 504 | `timeout` |
@@ -530,7 +531,7 @@ The environment wins. A missing file is no settings; one that cannot be read sto
 | `DATABASE_URL` | required | PostgreSQL URL, or a `sqlite:` URL such as `sqlite:///absolute/path/memoryos.db` |
 | `MEMORYOS_BIND` | `127.0.0.1:6366` | The Docker image sets `0.0.0.0:6366`, published on the host's loopback by Compose |
 | `MEMORYOS_DB_MAX_CONNECTIONS` | `20` | PostgreSQL only; SQLite uses one connection |
-| `MEMORYOS_RATE_LIMIT_RPS` | `100` | Per key |
+| `MEMORYOS_RATE_LIMIT_RPS` | `100` | Per key, for keys that belong to no person |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Traces are exported only when set |
 | `MEMORYOS_REQUEST_TIMEOUT_SECS` | `30` | |
 | `MEMORYOS_MODEL_CACHE` | user cache dir | Local models, the embedder's and the reranker's. Leave `HF_HOME` unset, since it overrides this |
@@ -542,7 +543,11 @@ The environment wins. A missing file is no settings; one that cannot be read sto
 | `MEMORYOS_PUBLIC_URL` | unset | The address people open, such as `https://memory.example`. With the next two it turns accounts on; needs Postgres, and https unless it is localhost |
 | `MEMORYOS_GOOGLE_CLIENT_ID`, `MEMORYOS_GOOGLE_CLIENT_SECRET` | unset | A Google OAuth client whose redirect URI is `<public URL>/auth/google/callback` |
 | `MEMORYOS_SIGNUP` | `closed` | `open` lets anyone with a Google account create one. `closed` lets only the addresses in the next line. Existing accounts can always sign in |
-| `MEMORYOS_SIGNUP_EMAILS` | none | Comma list of addresses that may create an account while sign-up is closed |
+| `MEMORYOS_SIGNUP_EMAILS` | none | Comma list of addresses that may always create an account, while sign-up is closed or its daily number is reached |
+| `MEMORYOS_SIGNUP_PER_DAY` | `50` | Accounts created in 24 hours while sign-up is open. More wait |
+| `MEMORYOS_MEMORY_MAX_MB` | `100` | Size of one memory, a person's or a team's: its text, plus 4 KB per row with a vector and 256 bytes per other row |
+| `MEMORYOS_PERSON_RPS` | `30` | Requests a second of one person, over all their keys and browsers |
+| `MEMORYOS_PERSON_PARALLEL` | `4` | Requests of one person that need a model at once. A further one waits up to 2 seconds, then gets 429 |
 | `MEMORYOS_CLIENT_IP_HEADER` | unset | Header in which a proxy names the client, such as `X-Real-IP`. Used only for connections from a private address. Without it, limits per address see the proxy as one client |
 | `MEMORYOS_OIDC_ISSUER` | `https://accounts.google.com` | For tests with a stand-in for Google |
 
@@ -596,7 +601,8 @@ to save.
 - SQLite is a single-process embedded backend with one writer connection and exact cosine scans,
   not a multi-instance or HNSW-performance equivalent of PostgreSQL.
 - Embedding width is fixed at 384. Changing model needs re-embedding.
-- The rate limiter is in-process, so the limit applies per server instance.
+- The limits per key and per person are in-process, so they apply per server instance. Requests running at
+  the same time can each pass the size check, so a memory can end a few requests over its limit.
 - Embedder errors log only the text before the first colon, because the rest can quote content. This
   makes model failures harder to diagnose from logs.
 - `known_at` is not fully bitemporal: `valid_to` and `status` are not versioned, so a later close or

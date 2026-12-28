@@ -251,7 +251,11 @@ MEMORYOS_PUBLIC_URL=https://memory.example      # the address people open, behin
 MEMORYOS_GOOGLE_CLIENT_ID=...
 MEMORYOS_GOOGLE_CLIENT_SECRET=...
 MEMORYOS_SIGNUP=closed                          # or open: anyone with a Google account
-MEMORYOS_SIGNUP_EMAILS=you@example.com          # who may create an account while closed
+MEMORYOS_SIGNUP_EMAILS=you@example.com          # who may always create an account
+MEMORYOS_SIGNUP_PER_DAY=50                      # new accounts in 24 hours while open
+MEMORYOS_MEMORY_MAX_MB=100                      # size of one memory, a person's or a team's
+MEMORYOS_PERSON_RPS=30                          # requests a second of one person
+MEMORYOS_PERSON_PARALLEL=4                      # of those that need a model, at once
 ```
 
 In the Google Cloud console, create an OAuth client of type "Web application" with the redirect URI
@@ -262,6 +266,11 @@ In the Google Cloud console, create an OAuth client of type "Web application" wi
 - Behind a proxy, set `MEMORYOS_CLIENT_IP_HEADER` to the header in which it names the client, or all
   people share one budget for wrong keys and sign-ins.
 - Close sign-up in one step: set `MEMORYOS_SIGNUP=closed` and restart. Accounts that exist keep working.
+- Before opening sign-up, compare the free disk with the worst case: new accounts a day times the size of
+  a memory, and a person can also own 5 teams. With the defaults that is up to 5 GB a day for the
+  accounts alone. On a small disk start with a lower `MEMORYOS_SIGNUP_PER_DAY`.
+- `memory_full` in an answer: that memory reached `MEMORYOS_MEMORY_MAX_MB`. Its owner deletes something,
+  or you raise the number and restart. The account page shows how much is used.
 - Sign one person out everywhere and disconnect their computers:
 
 ```sql

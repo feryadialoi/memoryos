@@ -134,6 +134,10 @@ impl Store {
     }
 
     /// Rows of the tenant per table. Postgres only, as accounts are.
+    pub async fn memory_bytes(&self, ctx: &RequestContext) -> Result<i64> {
+        dispatch!(self, memory_bytes(ctx))
+    }
+
     pub async fn count_rows(&self, ctx: &RequestContext) -> Result<Vec<(&'static str, i64)>> {
         self.postgres()?.count_rows(ctx).await
     }

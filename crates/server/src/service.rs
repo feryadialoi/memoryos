@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::auth::{Caller, SplitScopes};
 use crate::error::{ApiError, ApiResult};
+use crate::limits::{PersonLimits, Turn};
 use crate::telemetry::Metrics;
 
 const DEFAULT_MAX_BLOCK_CHARS: i32 = 2000;
@@ -158,6 +159,8 @@ fn parts(split: &SplitScopes<'_>) -> Vec<Part> {
 
 pub struct Services {
     pub store: Arc<Store>,
+    /// `None` when this server has no accounts.
+    pub limits: Option<Arc<PersonLimits>>,
     pub retriever: Arc<Retriever>,
     pub committer: HostCommitter,
     pub pages: PageWriter,
@@ -192,6 +195,25 @@ macro_rules! locate {
 }
 
 impl Services {
+    // Limits of people (specs/cloud-limits.md)
+
+    /// Held for as long as an operation may use a model. `caller` is the person, not one of their
+    /// teams.
+    async fn turn(&self, caller: &Caller) -> ApiResult<Option<Turn>> {
+        match &self.limits {
+            Some(limits) => limits.turn(&caller.ctx).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Before saving in the memory of `caller`.
+    pub async fn require_space(&self, caller: &Caller) -> ApiResult<()> {
+        match &self.limits {
+            Some(limits) => limits.require_space(&self.store, &caller.ctx).await,
+            None => Ok(()),
+        }
+    }
+
     // Rows by id
 
     async fn episode_in<'a>(
@@ -267,6 +289,7 @@ impl Services {
 
     pub async fn recall(&self, caller: &Caller, req: RecallRequest) -> ApiResult<RecallAnswer> {
         let split = caller.split(&req.scopes)?;
+        let _turn = self.turn(caller).await?;
         let started = Instant::now();
         let found = self.retriever.recall_across(&parts(&split), req).await?;
         self.metrics
@@ -283,6 +306,7 @@ impl Services {
         req: CandidatesRequest,
     ) -> ApiResult<CandidatesAnswer> {
         let split = caller.split(&req.scopes)?;
+        let _turn = self.turn(caller).await?;
         let facts = self
             .retriever
             .candidates_across(
@@ -298,10 +322,12 @@ impl Services {
     }
 
     pub async fn commit(&self, caller: &Caller, req: CommitRequest) -> ApiResult<CommitResponse> {
-        let caller = caller.within(&req.scope)?;
+        let memory = caller.within(&req.scope)?;
+        let _turn = self.turn(caller).await?;
+        self.require_space(memory).await?;
         Ok(self
             .committer
-            .commit(&caller.ctx, req, caller.key.max_trust)
+            .commit(&memory.ctx, req, memory.key.max_trust)
             .await?)
     }
 
@@ -522,6 +548,7 @@ impl Services {
                 "max_chars must be at most {MAX_BLOCK_CHARS}"
             )));
         }
+        self.require_space(caller).await?;
         let max_chars = match (req.max_chars, req.expected_version) {
             (Some(max_chars), _) => max_chars,
             (None, None) => DEFAULT_MAX_BLOCK_CHARS,
@@ -611,13 +638,13 @@ impl Services {
         slug: &str,
         req: PageWriteRequest,
     ) -> ApiResult<PageWriteResponse> {
-        let caller = caller.within(scope)?;
-        if caller.key.max_trust < Trust::Agent {
+        let memory = caller.within(scope)?;
+        if memory.key.max_trust < Trust::Agent {
             return Err(ApiError::forbidden(
                 "writing a page requires at least agent trust",
             ));
         }
-        if req.approve && !caller.key.is_admin {
+        if req.approve && !memory.key.is_admin {
             return Err(ApiError::forbidden(
                 "approve on a page write requires an admin key",
             ));
@@ -628,11 +655,13 @@ impl Services {
             title: req.title,
             body: req.body,
             summary: req.summary,
-            trust: caller.key.max_trust.min(Trust::Agent),
+            trust: memory.key.max_trust.min(Trust::Agent),
             expected_version: req.expected_version,
-            approve_up_to: req.approve.then_some(caller.key.max_trust),
+            approve_up_to: req.approve.then_some(memory.key.max_trust),
         };
-        let outcome = self.pages.write(&caller.ctx, write).await?;
+        let _turn = self.turn(caller).await?;
+        self.require_space(memory).await?;
+        let outcome = self.pages.write(&memory.ctx, write).await?;
         Ok(PageWriteResponse {
             version: outcome.version,
             redacted: outcome.redacted,
@@ -766,26 +795,28 @@ impl Services {
         caller: &Caller,
         req: InsightWriteRequest,
     ) -> ApiResult<InsightWriteResponse> {
-        let caller = caller.within(&req.scope)?;
+        let memory = caller.within(&req.scope)?;
         let mut statement = req.statement;
         let redacted = redact(&mut statement);
         // Checked after masking, so a refused statement costs no embedder call. The store checks
         // it again with the sources.
         validate_statement(&statement)?;
+        let _turn = self.turn(caller).await?;
+        self.require_space(memory).await?;
         let embedding = self.embed_statement(&statement).await?;
         let insight = self
             .store
             .put_insight(
-                &caller.ctx,
+                &memory.ctx,
                 NewInsight {
                     scope: req.scope,
                     level: req.level,
                     statement,
                     embedding,
-                    trust: Self::insight_writer_trust(caller),
+                    trust: Self::insight_writer_trust(memory),
                     sources: req.sources,
                     supersedes: req.supersedes,
-                    written_by: caller.ctx.actor.clone(),
+                    written_by: memory.ctx.actor.clone(),
                 },
             )
             .await?;

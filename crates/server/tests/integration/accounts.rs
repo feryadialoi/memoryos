@@ -31,7 +31,7 @@ pub struct Browser {
 
 pub struct Reply {
     pub status: StatusCode,
-    location: String,
+    pub location: String,
     cookies: Vec<String>,
     csp: String,
     pub text: String,
@@ -55,6 +55,8 @@ impl Setup {
             ("MEMORYOS_GOOGLE_CLIENT_ID", CLIENT_ID),
             ("MEMORYOS_GOOGLE_CLIENT_SECRET", CLIENT_SECRET),
             ("MEMORYOS_OIDC_ISSUER", google.url.as_str()),
+            // A test asks faster than a person. `extra` can set it lower.
+            ("MEMORYOS_PERSON_RPS", "1000"),
         ];
         env.extend_from_slice(extra);
         let server = Server::start_with(&env).await;
@@ -151,7 +153,7 @@ impl Setup {
         .await
     }
 
-    async fn try_sign_in(&self, browser: &mut Browser, person: &Person, flaw: Flaw) -> Reply {
+    pub async fn try_sign_in(&self, browser: &mut Browser, person: &Person, flaw: Flaw) -> Reply {
         let google = self.leave(browser).await;
         let back = self.google.agree(&google, person, flaw);
         self.come_back(browser, back).await
