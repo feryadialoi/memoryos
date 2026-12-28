@@ -1,14 +1,15 @@
 use async_trait::async_trait;
 use memoryos_core::{
     ApiKey, Block, BlockVersion, Entity, Episode, Fact, FactFilter, FactListState, FactOp,
-    FactView, GraphNeighborhood, Insight, InsightDetail, InsightFilter, InsightSourceRef,
-    MemoryStore, NewEntity, NewEpisode, NewInsight, NewPageVersion, Page, PageSectionHit,
-    PageSummary, PageVersion, PendingPageVersion, PurgeReport, ReflectBatch, RequestContext,
-    Result, Scope, ScopeSummary, ScoredFact, ScoredInsight, Trust,
+    FactView, FactsAbout, Graph, GraphNeighborhood, GraphRepair, Insight, InsightDetail,
+    InsightFilter, InsightSourceRef, MemoryStore, NewEntity, NewEpisode, NewInsight,
+    NewPageVersion, Page, PageSectionHit, PageSummary, PageVersion, PendingPageVersion,
+    PurgeReport, ReflectBatch, RequestContext, Result, Scope, ScopeSummary, ScoredFact,
+    ScoredInsight, Trust,
 };
 use uuid::Uuid;
 
-use crate::{PgStore, SqliteStore};
+use crate::{Imported, PgStore, SqliteStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -79,10 +80,75 @@ impl Store {
         ctx: &RequestContext,
         scope: &Scope,
         state: FactListState,
+        about: Option<FactsAbout>,
         limit: i64,
         before: Option<Uuid>,
     ) -> Result<Vec<FactView>> {
-        dispatch!(self, list_facts(ctx, scope, state, limit, before))
+        dispatch!(self, list_facts(ctx, scope, state, about, limit, before))
+    }
+
+    pub async fn graph(&self, ctx: &RequestContext, scope: &Scope) -> Result<Graph> {
+        dispatch!(self, graph(ctx, scope))
+    }
+
+    pub async fn neighbors_with_mentions(
+        &self,
+        ctx: &RequestContext,
+        scopes: &[Scope],
+        root: Uuid,
+        depth: i32,
+        filter: &FactFilter,
+        edge_limit: i64,
+    ) -> Result<GraphNeighborhood> {
+        dispatch!(
+            self,
+            neighbors_with_mentions(ctx, scopes, root, depth, filter, edge_limit)
+        )
+    }
+
+    pub async fn tenants(&self) -> Result<Vec<String>> {
+        dispatch!(self, tenants())
+    }
+
+    pub async fn repair_graph(&self, ctx: &RequestContext, dry_run: bool) -> Result<GraphRepair> {
+        dispatch!(self, repair_graph(ctx, dry_run))
+    }
+
+    /// Sends everything the tenant holds, one JSON object per line.
+    pub async fn export_tenant(
+        &self,
+        ctx: &RequestContext,
+        lines: tokio::sync::mpsc::Sender<String>,
+    ) -> Result<()> {
+        dispatch!(self, export_tenant(ctx, lines))
+    }
+
+    /// Stores rows another MemoryOS exported. Postgres only, as accounts are.
+    pub async fn import_rows(
+        &self,
+        ctx: &RequestContext,
+        table: &str,
+        rows: Vec<serde_json::Value>,
+    ) -> Result<Imported> {
+        self.postgres()?.import_rows(ctx, table, rows).await
+    }
+
+    /// Rows of the tenant per table. Postgres only, as accounts are.
+    pub async fn memory_bytes(&self, ctx: &RequestContext) -> Result<i64> {
+        dispatch!(self, memory_bytes(ctx))
+    }
+
+    pub async fn count_rows(&self, ctx: &RequestContext) -> Result<Vec<(&'static str, i64)>> {
+        self.postgres()?.count_rows(ctx).await
+    }
+
+    fn postgres(&self) -> Result<&PgStore> {
+        match self {
+            Self::Postgres(store) => Ok(store),
+            Self::Sqlite(_) => Err(memoryos_core::Error::InvalidInput(
+                "an import needs Postgres".into(),
+            )),
+        }
     }
 
     pub async fn list_quarantined_matching(

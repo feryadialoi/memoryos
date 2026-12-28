@@ -25,11 +25,12 @@ memoryos-embed = { workspace = true, features = ["local"] }
 memoryos-ingest.workspace = true
 memoryos-retrieve.workspace = true
 memoryos-hooks.workspace = true
+memoryos-accounts.workspace = true
 axum = "0.8"
 base64 = "0.22"
 chrono.workspace = true
 clap = { version = "4", features = ["derive"] }
-getrandom = "0.3"
+futures-util = "0.3"
 opentelemetry = "0.31"
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client", "reqwest-rustls"] }
 opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"] }
@@ -42,6 +43,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 tokio.workspace = true
 tokio-util = "0.7"
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["catch-panic"] }
 tracing.workspace = true
 tracing-opentelemetry = "0.32"
@@ -51,6 +53,8 @@ uuid.workspace = true
 [dev-dependencies]
 memoryos-sdk.workspace = true
 async-trait.workspace = true
+openidconnect = "4.0.1"
+rsa = { version = "0.9", features = ["pem", "getrandom"] }
 serde_yaml_ng = "0.10"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio"] }
 tempfile = "3"

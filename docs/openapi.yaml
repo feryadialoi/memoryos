@@ -86,6 +86,7 @@ paths:
                 type: object
                 required: [facts]
                 properties:
+                  scopes_skipped: { $ref: "#/components/schemas/ScopesSkipped" }
                   facts:
                     type: array
                     items:
@@ -194,6 +195,14 @@ paths:
             `current` is what recall can return now. `past` is closed, retracted or starting later.
             Quarantined and rejected facts are never listed here
           schema: { type: string, enum: [current, past, all], default: current }
+        - name: entity
+          in: query
+          description: Only facts about, pointing at or mentioning this entity
+          schema: { type: string, format: uuid }
+        - name: other
+          in: query
+          description: With `entity`, only the facts that link the two
+          schema: { type: string, format: uuid }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
@@ -211,6 +220,22 @@ paths:
                 required: [facts]
                 properties:
                   facts: { type: array, items: { $ref: "#/components/schemas/FactView" } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/graph:
+    get:
+      summary: How the current facts of one scope link people and things, for drawing
+      parameters:
+        - name: scope
+          in: query
+          required: true
+          description: An exact scope the key allows
+          schema: { type: string }
+      responses:
+        "200":
+          description: At most 500 nodes, best linked first, and 2,000 links, most facts first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Graph" }
         default: { $ref: "#/components/responses/Error" }
   /v1/facts/{id}:
     get:
@@ -573,6 +598,79 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PurgeReport" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/import:
+    get:
+      summary: >-
+        What an import into this account must match, and the rows it holds per table. Review key of a
+        computer logged in to an account; 404 on a server without accounts
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [embedding_model, counts]
+                properties:
+                  embedding_model: { type: string }
+                  counts:
+                    type: object
+                    additionalProperties: { type: integer }
+                  space:
+                    description: How much of the account's memory is used. Null without a limit
+                    type: [object, "null"]
+                    required: [used_bytes, max_bytes]
+                    properties:
+                      used_bytes: { type: integer }
+                      max_bytes: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      summary: >-
+        Store rows that `memoryos cloud import` read from another MemoryOS, all of them or none
+        (ADR 0011). Rows already there stay. Same key as GET
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [embedding_model, table, rows]
+              properties:
+                embedding_model: { type: string }
+                table:
+                  type: string
+                  description: A table of the export, or `fact_links` after all facts
+                rows:
+                  type: array
+                  items: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mapped, kept]
+                properties:
+                  mapped:
+                    description: Pairs of the id sent and the id the account has under the same name
+                    type: array
+                    items:
+                      type: array
+                      items: { type: string, format: uuid }
+                  kept:
+                    description: Blocks and pages the account keeps as they are
+                    type: array
+                    items: { type: string, format: uuid }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/device:
+    delete:
+      summary: >-
+        Revoke both keys of the device this key belongs to, as `memoryos logout` does. 404 for a key
+        that `memoryos login` did not create
+      responses:
+        "204": { description: Revoked }
+        default: { $ref: "#/components/responses/Error" }
   /v1/insights:
     get:
       summary: List insights in the given scopes, newest first (SPEC section 8, Insights)
@@ -601,6 +699,7 @@ paths:
                 required: [insights]
                 properties:
                   insights: { type: array, items: { $ref: "#/components/schemas/Insight" } }
+                  scopes_skipped: { $ref: "#/components/schemas/ScopesSkipped" }
         default: { $ref: "#/components/responses/Error" }
     post:
       summary: >-
@@ -822,7 +921,11 @@ components:
                 type: object
                 required: [code, message]
                 properties:
-                  code: { type: string }
+                  code:
+                    type: string
+                    description: >-
+                      `memory_full` (403) on anything that saves means the memory of that person or team
+                      is at its limit. Reading and deleting still work
                   message: { type: string }
   schemas:
     Trust: { type: string, enum: [external, agent, user, system] }
@@ -950,10 +1053,15 @@ components:
           maximum: 10
           default: 3
           description: Most insights to return. 0 turns insight search off
+    ScopesSkipped:
+      type: array
+      description: Teams the request named that the person is not in. Omitted when empty
+      items: { type: string }
     RecallResponse:
       type: object
       required: [facts]
       properties:
+        scopes_skipped: { $ref: "#/components/schemas/ScopesSkipped" }
         facts:
           type: array
           items:
@@ -990,6 +1098,46 @@ components:
         root: { type: string, format: uuid }
         entities: { type: array, items: { $ref: "#/components/schemas/Entity" } }
         edges: { type: array, items: { $ref: "#/components/schemas/Fact" } }
+        mentions:
+          type: array
+          description: Entities the statements of `edges` name besides subject and object. Absent when there are none
+          items:
+            type: object
+            required: [fact_id, entity_id]
+            properties:
+              fact_id: { type: string, format: uuid }
+              entity_id: { type: string, format: uuid }
+    Graph:
+      type: object
+      required: [nodes, links, facts, total_nodes, total_links]
+      properties:
+        nodes:
+          type: array
+          items:
+            type: object
+            required: [id, name, kind, facts, first_at]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              kind: { type: string }
+              facts: { type: integer, description: "Current facts about, pointing at or mentioning it" }
+              first_at: { type: string, format: date-time }
+        links:
+          type: array
+          items:
+            type: object
+            required: [source, target, forward, backward, mentions, first_at]
+            properties:
+              source: { type: string, format: uuid, description: "The smaller id. Says nothing about direction" }
+              target: { type: string, format: uuid }
+              forward: { type: integer, description: "Facts with `source` as subject and `target` as object" }
+              backward: { type: integer, description: "Facts the other way" }
+              mentions: { type: integer, description: "Facts about one of the two that name the other" }
+              predicate: { type: [string, "null"], description: "Of one fact that states the link" }
+              first_at: { type: string, format: date-time }
+        facts: { type: integer }
+        total_nodes: { type: integer, description: "Before the cap" }
+        total_links: { type: integer, description: "Before the cap" }
     Block:
       type: object
       required: [id, agent_id, label, content, max_chars, version, updated_at]

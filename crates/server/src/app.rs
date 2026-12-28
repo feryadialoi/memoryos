@@ -1,12 +1,14 @@
 //! Builds the service from configuration and runs it until shutdown.
 
 use std::future::IntoFuture;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::DefaultBodyLimit;
 use axum::http::Response;
 use axum::Router;
+use memoryos_accounts::Accounts;
 use memoryos_core::{Embedder, MemoryStore, Reranker};
 use memoryos_embed::{LocalEmbedder, LocalReranker, RerankModel};
 use memoryos_ingest::{HostCommitter, PageWriter};
@@ -18,12 +20,14 @@ use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::config::{Config, RerankerMode};
 use crate::error::ApiError;
-use crate::rate_limit::{FailedAuthLimiter, RateLimiter};
+use crate::limits::PersonLimits;
+use crate::rate_limit::{AddressLimiter, FailedAuthLimiter, RateLimiter, SIGN_IN};
 use crate::readiness::{warm_up, warm_up_embedder, ModelReadiness, WarmUpTiming};
 use crate::service::Services;
 use crate::telemetry::Metrics;
+use crate::web::Web;
 
-const MAX_BODY_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// How long in-flight requests may finish after a shutdown signal. Under the 30 seconds an
 /// orchestrator usually allows before it kills the process.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
@@ -33,12 +37,18 @@ pub struct AppState {
     pub(crate) services: Arc<Services>,
     pub(crate) metrics: Metrics,
     pub(crate) limiter: Arc<RateLimiter>,
+    /// `None` when this server has no accounts.
+    pub(crate) limits: Option<Arc<PersonLimits>>,
     pub(crate) failed_auth: Arc<FailedAuthLimiter>,
+    /// The header in which the proxy names the client.
+    pub(crate) client_ip_header: Option<String>,
     pub(crate) readiness: Arc<ModelReadiness>,
     pub(crate) reranker_readiness: Arc<ModelReadiness>,
     /// The model this server reranks with, `None` when reranking is off.
     pub(crate) reranker_model: Option<RerankModel>,
     pub(crate) request_timeout: Duration,
+    /// `None` when this server has no accounts and no browser page.
+    pub(crate) accounts: Option<Web>,
 }
 
 /// The local reranker, unless the configuration turns it off. A test embedder build that uses the
@@ -106,8 +116,13 @@ pub async fn serve(
                 observed.rerank_finished(list, outcome)
             }));
     }
+    let limits = config
+        .accounts
+        .as_ref()
+        .map(|settings| Arc::new(PersonLimits::new(settings.limits)));
     let services = Services {
         store,
+        limits: limits.clone(),
         retriever: Arc::new(retriever),
         committer: HostCommitter::new(memory_store.clone(), embedder.clone())
             .with_single_valued(config.single_valued.clone()),
@@ -127,15 +142,30 @@ pub async fn serve(
         shutdown.clone(),
     ));
 
+    let accounts = match config.accounts {
+        Some(settings) => Some(Web {
+            accounts: Accounts::connect(&config.database_url, settings.oidc, settings.signup)
+                .await
+                .map(Arc::new)
+                .map_err(|e| format!("cannot set up accounts: {e}"))?,
+            secure: settings.secure,
+            sign_ins: Arc::new(AddressLimiter::new(SIGN_IN)),
+        }),
+        None => None,
+    };
+
     let state = AppState {
         services: Arc::new(services),
         metrics,
         limiter: Arc::new(RateLimiter::new(config.rate_limit_rps)),
+        limits,
         failed_auth: Arc::new(FailedAuthLimiter::new()),
+        client_ip_header: config.client_ip_header,
         readiness,
         reranker_readiness,
         reranker_model,
         request_timeout: config.request_timeout,
+        accounts,
     };
 
     tracing::info!("server started");
@@ -188,6 +218,10 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             crate::middleware::observe,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::client_address::identify,
+        ))
         .with_state(state)
 }
 
@@ -204,8 +238,11 @@ async fn serve_http(
     shutdown: CancellationToken,
 ) -> Result<(), String> {
     let stopping = shutdown.clone();
-    let server = axum::serve(listener, router)
-        .with_graceful_shutdown(async move { stopping.cancelled().await });
+    let server = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move { stopping.cancelled().await });
     let drain_expired = async {
         shutdown.cancelled().await;
         tokio::time::sleep(DRAIN_TIMEOUT).await;

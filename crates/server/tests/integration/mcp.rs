@@ -17,7 +17,7 @@ async fn post(server: &Server, key: &Key, body: Value) -> (StatusCode, Value) {
 }
 
 /// Calls a tool the way a client on revision 2025-11-25 does, and returns the parsed result.
-async fn call_tool(server: &Server, key: &Key, name: &str, arguments: Value) -> (bool, Value) {
+pub async fn call_tool(server: &Server, key: &Key, name: &str, arguments: Value) -> (bool, Value) {
     let (status, reply) = post(
         server,
         key,
@@ -37,7 +37,7 @@ async fn call_tool(server: &Server, key: &Key, name: &str, arguments: Value) -> 
     (result["isError"].as_bool().expect("isError"), parsed)
 }
 
-fn tool_names(reply: &Value) -> Vec<String> {
+pub fn tool_names(reply: &Value) -> Vec<String> {
     reply["result"]["tools"]
         .as_array()
         .expect("tools")

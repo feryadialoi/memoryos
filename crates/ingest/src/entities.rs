@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use memoryos_core::{
-    normalize_name, source_requires_quarantine, Embedder, Entity, Episode, Error, FactStatus,
-    MemoryStore, NewEntity, RequestContext, Result, Scope,
+    kind_family, normalize_name, source_requires_quarantine, Embedder, Entity, Episode, Error,
+    FactStatus, MemoryStore, NewEntity, RequestContext, Result, Scope,
 };
 use uuid::Uuid;
 
@@ -196,8 +196,12 @@ async fn resolve(
     embedding: Vec<f32>,
     merges: &mut Vec<Merge>,
 ) -> Result<Uuid> {
-    if let Some(entity) = store.find_entity(ctx, scope, kind, name).await? {
-        return Ok(entity.id);
+    // The given kind first, so an entity of exactly that kind wins over one of a related kind.
+    let related = kind_family(kind).iter().filter(|other| **other != kind);
+    for kind in std::iter::once(&kind).chain(related) {
+        if let Some(entity) = store.find_entity(ctx, scope, kind, name).await? {
+            return Ok(entity.id);
+        }
     }
     let similar = store
         .similar_entities(ctx, scope, &embedding, SIMILAR_CANDIDATES)

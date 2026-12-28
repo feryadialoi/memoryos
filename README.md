@@ -162,6 +162,34 @@ docker compose -f deploy/docker-compose.sqlite.yml up -d --build
 SQLite uses one writer connection, FTS5 and exact sqlite-vec cosine scans. It is intended for a
 single server process, not a multi-instance or HNSW-scale deployment.
 
+### One memory on every computer
+
+A MemoryOS server can have accounts: people sign in with Google, and each gets a private memory. To
+connect a computer to such a server:
+
+```bash
+memoryos login https://memory.example                    # opens the browser; you approve there
+memoryos login https://memory.example --agent codex      # also adds the hooks and MCP to an agent
+memoryos logout                                          # returns to the connection used before
+```
+
+Without an address, `memoryos login` uses `https://memoryos.feryadi.dev`. Open the server's address in
+a browser to see your memory, the computers and browsers that are connected, a download of everything,
+and a way to delete the account. Already have a memory on this computer? `memoryos cloud import` copies it
+into your account with its whole history. Setting up such a server is in the [runbook](docs/runbook.md#accounts).
+
+### Share a memory with a team
+
+On a server with accounts, "New team" in the browser makes a memory that several people and their agents
+share. Invite people with a link, then name the team in a project's `.memoryos.toml`:
+
+```toml
+spaces = ["team.praja"]
+```
+
+Agents in that project now also read the team's memory, and save to it as `shared:team.praja`. What an
+agent saves there waits until an owner or admin approves it. Everyone's own memory stays private.
+
 ### With a Claude Agent SDK harness
 
 A custom harness built on the Claude Agent SDK runs the same engine as Claude Code, so it uses
@@ -217,7 +245,7 @@ close a detail panel.
 | View | What it answers |
 |---|---|
 | **Facts** | What is known now, grouped by person or thing, and what was replaced |
-| **Map** | How people and things connect. Click one to see only what touches it |
+| **Map** | How people and things connect, also when a fact only mentions one of them. Click one, or a link, to see its facts |
 | **Timeline** | When each fact was true and how it changed |
 | **Review** | What is held back from your agent, with its source, to approve or reject |
 | **Ask** | The facts your agent would get for a question |
@@ -232,6 +260,10 @@ a fact, `/` filters or asks, `a` and `r` approve or reject in Review, and `q` qu
 arrow keys hop between people and things, `+` and `-` zoom, `0` fits the whole map, `/` finds a name,
 and `Enter` lists the selected one's facts. It makes only the
 requests the page can make, so it can read and review but never delete or write facts.
+
+Facts saved before the map used mentions have no such links yet. After an update, back up the database
+and run `memoryos graph repair --dry-run` to see what would change, then `memoryos graph repair`. It
+also merges things that were stored twice, such as one project saved as both `project` and `tool`.
 
 ### Is my agent using it?
 

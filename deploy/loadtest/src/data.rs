@@ -150,6 +150,10 @@ pub const HUB_TENANT: &str = "t-hub";
 pub const HUB_SCOPE: &str = "shared:hub";
 pub const HUB_EDGES: usize = 100_000;
 
+/// Shape `d`. The memory of one person after two months of daily use holds about this many.
+pub const FACTS_PER_PERSON: usize = 1000;
+pub const PERSON_SCOPE: &str = "agent:coding-agent";
+
 /// Scopes of a shape, given as facts in total.
 pub fn shape(name: &str, total: usize) -> Result<Vec<ScopeSpec>, String> {
     match name {
@@ -200,6 +204,15 @@ pub fn shape(name: &str, total: usize) -> Result<Vec<ScopeSpec>, String> {
             }));
             Ok(specs)
         }
-        other => Err(format!("unknown shape {other}, expected a, b or c")),
+        // A server with accounts: every person is a tenant with one agent's memory.
+        "d" => Ok((0..(total / FACTS_PER_PERSON).max(1))
+            .map(|i| ScopeSpec {
+                tenant: format!("p-{i:04}"),
+                scope: PERSON_SCOPE.into(),
+                facts: FACTS_PER_PERSON,
+                hub_edges: 0,
+            })
+            .collect()),
+        other => Err(format!("unknown shape {other}, expected a, b, c or d")),
     }
 }

@@ -5,7 +5,8 @@
 // are shown as plain text, never rendered.
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const GRAPH_LIMIT = 300;
+const TIMELINE_LIMIT = 300;
+const DRAWER_LIMIT = 500;
 const PAGE = 100;
 const REFRESH_MS = 30000;
 const PAGE_LIST_LIMIT = 500;
@@ -131,6 +132,7 @@ function ago(text) {
 }
 
 const humanize = (text) => String(text || "").replace(/[_-]+/g, " ");
+const factCount = (count) => `${count.toLocaleString()} fact${count === 1 ? "" : "s"}`;
 
 const TRUST = {
   system: ["System", "Set by the system. The highest level of trust."],
@@ -181,7 +183,7 @@ async function api(path, options) {
       body: options?.body ? JSON.stringify(options.body) : undefined,
     });
   } catch {
-    throw Object.assign(new Error("This page lost its connection. Is `memoryos ui` still running?"), { status: 0 });
+    throw Object.assign(new Error(CLOUD ? "Cannot reach the server. Check your connection." : "This page lost its connection. Is `memoryos ui` still running?"), { status: 0 });
   }
   const text = await response.text();
   let body = null;
@@ -215,8 +217,12 @@ async function loadScopes() {
   // A scope whose only page waits for its first review is not in the scope list. Show it anyway.
   for (const scope of pending.keys()) {
     if (!S.scopes.some((item) => item.scope === scope)) {
-      S.scopes.push({ scope, current: 0, past: 0, quarantined: 0, entities: 0, blocks: 0, pages: 0 });
+      S.scopes.push(emptySpace(scope));
     }
+  }
+  // Nor is a team nobody saved anything to yet.
+  for (const { slug } of (CLOUD && account?.teams) || []) {
+    if (!S.scopes.some((item) => item.scope === TEAM_SPACE + slug)) S.scopes.push(emptySpace(TEAM_SPACE + slug));
   }
   if (!S.scope || !current()) S.scope = S.scopes[0]?.scope ?? null;
 }
@@ -265,13 +271,18 @@ async function loadFacts(reset) {
 
 async function loadTab() {
   if (!S.scope) return;
+  if (teamOf(S.scope)) await loadPeople(teamOf(S.scope).slug);
   if (S.tab === "facts") await loadFacts(true);
   if (S.tab === "map") {
-    const body = await api(`facts?${scopeQuery({ state: "current", limit: GRAPH_LIMIT })}`);
-    S.graph = buildGraph(body.facts);
+    const body = await api(`graph?${scopeQuery()}`).catch((error) => {
+      if (error.status !== 404) throw error;
+      throw Object.assign(new Error("Your server is older than this page and has no map. Update it with: memoryos update"), { status: 404 });
+    });
+    S.graph = buildGraph(body);
+    rebindDrawer();
   }
   if (S.tab === "timeline") {
-    S.timeline = (await api(`facts?${scopeQuery({ state: "all", limit: GRAPH_LIMIT })}`)).facts;
+    S.timeline = (await api(`facts?${scopeQuery({ state: "all", limit: TIMELINE_LIMIT })}`)).facts;
   }
   if (S.tab === "review") await loadReview();
   if (S.tab === "pages") await loadPages();
@@ -381,8 +392,10 @@ async function loadPage(slug, version) {
 // ---- Actions ----------------------------------------------------------------------------------
 
 function guarded(work) {
-  return work().catch((error) => {
-    if (error.status === 0 || error.code === "server_unreachable" || error.status === 401) {
+  return work().catch(async (error) => {
+    if (CLOUD && error.status === 401) showSignIn();
+    else if (CLOUD && await leftTeam(error)) return;
+    else if (error.status === 0 || error.code === "server_unreachable" || error.status === 401) {
       S.offline = error.message;
       render();
     } else {
@@ -392,6 +405,7 @@ function guarded(work) {
 }
 
 function selectScope(scope) {
+  cloudPage = null;
   S.scope = scope;
   S.drawer = null;
   S.ask = null;
@@ -404,11 +418,13 @@ function selectScope(scope) {
   S.pageFilter = "";
   const summary = current();
   if (S.tab === "notes" && !summary?.blocks) S.tab = "facts";
+  if (S.tab === "review" && !reviewsHere(scope)) S.tab = "facts";
   render();
   return guarded(async () => { await loadTab(); S.offline = null; render(); });
 }
 
 function selectTab(tab) {
+  cloudPage = null;
   if (tab === "pages" && S.tab === "pages") S.page = null;
   S.tab = tab;
   S.ask = null;
@@ -603,13 +619,17 @@ function retireInsight(insight) {
 }
 
 // What a quiet refresh compares to decide whether the open tab needs loading again.
-const countsSignature = () => JSON.stringify([S.scopes, [...S.pendingPages], [...S.pendingInsights]]);
+const countsSignature = () => JSON.stringify([S.scopes, [...S.pendingPages], [...S.pendingInsights], account?.teams]);
 
 async function refresh(quiet) {
   await guarded(async () => {
+    // The teams first: the list of spaces shows them.
+    if (CLOUD && !(await loadAccount())) return showSignIn();
     await Promise.all([loadScopes(), loadHealth()]);
     const recovered = Boolean(S.offline);
     S.offline = null;
+    // These pages show no memory, so new facts must not redraw them. They show once the page closes.
+    if (cloudPage) return renderRail();
     const signature = countsSignature();
     const changed = recovered || signature !== S.signature;
     S.signature = signature;
@@ -633,12 +653,19 @@ function render() {
       h("p", {}, "Run ", h("code", {}, "memoryos ui"), " and open the full address it prints.")));
     return;
   }
+  if (CLOUD && !account) {
+    document.getElementById("drawer")?.remove();
+    app.replaceChildren(renderSignIn());
+    return;
+  }
   app.replaceChildren(h("div", { class: "shell" },
     h("aside", { class: "rail", id: "rail" }),
     h("main", { class: "main" },
       S.offline && h("div", { class: "banner", role: "alert" }, S.offline),
-      renderHead(),
-      h("div", { class: `body${S.tab === "map" && !S.ask && S.scope ? " flush" : ""}`, id: "body" }))));
+      h("div", { class: "mobile-account" }, accountButton()),
+      cloudPage
+        ? h("div", { class: "body" }, cloudPage === "team" ? renderTeam() : renderAccount())
+        : [renderHead(), h("div", { class: `body${S.tab === "map" && !S.ask && S.scope ? " flush" : ""}`, id: "body" })])));
   renderRail();
   renderBody();
   renderDrawer();
@@ -653,12 +680,16 @@ function renderRail() {
     h("div", { class: "brand" },
       h("img", { class: "brand-mark", alt: "", src: document.querySelector("link[rel=icon]").href }), "MemoryOS"),
     groups.map(([kind, title]) => {
-      const items = S.scopes.filter((item) => scopeParts(item.scope).kind === kind);
-      if (kind === "shared") return h("div", { class: "rail-group" }, h("h2", {}, title), items.map(renderSpace), renderNewSpace());
+      const items = S.scopes.filter((item) => scopeParts(item.scope).kind === kind && !teamOf(item.scope));
+      // A new space starts in the editor of this computer, which a server does not have.
+      if (kind === "shared" && !CLOUD) return h("div", { class: "rail-group" }, h("h2", {}, title), items.map(renderSpace), renderNewSpace());
       if (!items.length) return null;
       return h("div", { class: "rail-group" }, h("h2", {}, title), items.map(renderSpace));
     }),
+    CLOUD && h("div", { class: "rail-group" }, h("h2", {}, "Teams"),
+      S.scopes.filter((item) => teamOf(item.scope)).sort((a, b) => spaceName(a.scope).localeCompare(spaceName(b.scope))).map(renderSpace), renderNewTeam()),
     S.truncated && h("p", { class: "help" }, "Showing the 500 most recently used spaces."),
+    accountButton(),
     h("div", { class: "rail-foot" }, healthDot(), h("span", {}, healthLabel()), h("span", { class: "spacer" }),
       h("button", { class: "icon-btn", title: "Refresh", "aria-label": "Refresh", onclick: () => refresh(false) }, icon(ICONS.refresh)),
       h("button", { class: "icon-btn", title: "Switch light and dark", "aria-label": "Switch light and dark", onclick: toggleTheme }, icon(ICONS.theme))),
@@ -674,6 +705,14 @@ function openDialog({ title, intro, fields, submit, onSubmit }) {
   const inputs = fields.map((field) => h("input", {
     class: "dialog-input", id: `dialog-${field.name}`, placeholder: field.placeholder, autocomplete: "off", spellcheck: "false",
   }));
+  // A field that follows another is filled from it until the person types there.
+  for (const [i, field] of fields.entries()) {
+    const source = field.follows && inputs[fields.findIndex((other) => other.name === field.follows)];
+    if (!source) continue;
+    let typed = false;
+    inputs[i].addEventListener("input", () => { typed = inputs[i].value !== ""; });
+    source.addEventListener("input", () => { if (!typed) inputs[i].value = field.derive(source.value); });
+  }
   const error = h("p", { class: "dialog-error", role: "alert" });
   const close = () => dialog.close();
   const send = () => {
@@ -698,11 +737,12 @@ function openDialog({ title, intro, fields, submit, onSubmit }) {
     h("div", { class: "dialog-actions" },
       h("button", { class: "btn", onclick: close }, "Cancel"),
       h("button", { class: "btn primary", onclick: send }, submit)));
-  dialog.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); send(); } });
+  // Enter on a button presses that button, so Cancel stays Cancel.
+  dialog.addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target.tagName !== "BUTTON") { event.preventDefault(); send(); } });
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
-  inputs[0].focus();
+  inputs[0]?.focus();
 }
 
 // "+ New space": a shared space and its first page. The space exists once that page is saved.
@@ -724,9 +764,9 @@ function renderNewSpace() {
 }
 
 function renderSpace(item) {
-  const { name } = scopeParts(item.scope);
+  const name = spaceName(item.scope);
   return h("button", {
-    class: "space", title: item.scope, "aria-current": item.scope === S.scope ? "true" : null,
+    class: "space", title: item.scope, "aria-current": item.scope === S.scope && cloudPage !== "account" ? "true" : null,
     onclick: () => selectScope(item.scope),
   },
     h("span", { class: "space-avatar" }, name.slice(0, 1)),
@@ -752,9 +792,12 @@ function renderHead() {
   if (!summary) {
     return h("header", { class: "head" }, h("div", { class: "head-top" }, h("h1", {}, "MemoryOS")));
   }
-  const { name, kind } = scopeParts(summary.scope);
+  const { kind } = scopeParts(summary.scope);
+  const inTeam = teamOf(summary.scope);
+  const reviews = reviewsHere(summary.scope);
   const waiting = waitingIn(summary);
-  const tabs = [["facts", "Facts"], ["map", "Map"], ["timeline", "Timeline"], ["pages", "Knowledge"], ["insights", "Insights"], ["review", "Review"]];
+  const tabs = [["facts", "Facts"], ["map", "Map"], ["timeline", "Timeline"], ["pages", "Knowledge"], ["insights", "Insights"]];
+  if (reviews) tabs.push(["review", "Review"]);
   if (summary.blocks > 0) tabs.push(["notes", "Agent notes"]);
   // A server from before insights does not count them.
   const insights = typeof summary.insights === "number" ? summary.insights : null;
@@ -762,12 +805,13 @@ function renderHead() {
     h("select", {
       class: "mobile-select", "aria-label": "Memory space",
       onchange: (event) => selectScope(event.target.value),
-    }, S.scopes.map((item) => h("option", { value: item.scope, selected: item.scope === S.scope }, item.scope))),
-    h("div", { class: "head-top" }, h("h1", {}, name), h("span", { class: "scope-code" }, `${kind} space`)),
-    h("div", { class: `stats${insights === null ? "" : " five"}` },
+    }, S.scopes.map((item) => h("option", { value: item.scope, selected: item.scope === S.scope }, teamOf(item.scope) ? `${spaceName(item.scope)} (team)` : item.scope))),
+    h("div", { class: "head-top" }, h("h1", {}, spaceName(summary.scope)), h("span", { class: "scope-code" }, inTeam ? "team space" : `${kind} space`),
+      inTeam && h("button", { class: "btn head-action", onclick: () => openTeam(inTeam.slug) }, reviews ? "Members and invites" : "Members")),
+    h("div", { class: `stats${insights !== null && reviews ? " five" : ""}` },
       stat(summary.current, "Known now", () => showFacts("current")),
       stat(summary.past, "Replaced or ended", () => showFacts("past")),
-      stat(waiting, "Waiting for review", () => selectTab("review"), waiting > 0),
+      reviews && stat(waiting, "Waiting for review", () => selectTab("review"), waiting > 0),
       stat(summary.entities, "People and things", () => selectTab("map")),
       insights !== null && stat(insights, "Insights", () => showInsights("active"))),
     h("div", { class: "ask" }, icon(ICONS.search),
@@ -823,8 +867,13 @@ function renderBody() {
 
 function welcome() {
   if (S.offline) {
+    if (CLOUD) return empty("Cannot reach MemoryOS", "Check your connection, then refresh this page.");
     return h("div", { class: "empty" }, h("h2", {}, "Cannot reach MemoryOS"),
       h("p", {}, "Start the server with ", h("code", {}, "memoryos setup"), ", then refresh this page."));
+  }
+  if (CLOUD) {
+    return h("div", { class: "empty" }, h("h2", {}, "Nothing remembered yet"),
+      h("p", {}, "Connect the computer where your agent runs. What it remembers shows up here."), connectSteps());
   }
   return h("div", { class: "empty" }, h("h2", {}, "Nothing remembered yet"),
     h("p", {}, "Work with your agent and ask it to remember something. It will show up here."));
@@ -944,6 +993,8 @@ const MAP_DEFAULTS = {
   search: "",
   unlinked: true,
   hidden: [],
+  mentions: true,
+  minFacts: 1,
   arrows: true,
   nodeSize: 1,
   linkWidth: 1,
@@ -978,46 +1029,22 @@ function setMapSettings(changes) {
   storageSet(localStorage, "memoryos-map", JSON.stringify(kept));
 }
 
-const factTime = (fact) => {
-  const time = new Date(fact.valid_from || fact.recorded_at).getTime();
-  return Number.isFinite(time) ? time : 0;
-};
-
-function buildGraph(facts) {
+// The server groups all current facts of the scope into nodes and links. `forward` and `backward`
+// count the facts that state a link, from `source` to `target` and back. `mentions` counts the facts
+// about one of the two whose text names the other.
+function buildGraph(body) {
   // A refresh of the same scope keeps where the nodes already are, so the map does not jump.
   const previous = new Map((S.graph?.nodes || []).map((node) => [node.id, node]));
-  const nodes = new Map();
-  const touch = (id, name, kind) => {
-    if (!nodes.has(id)) nodes.set(id, { id, name, kind, x: NaN, y: NaN, degree: 0, born: Infinity, facts: [], neighbors: new Set() });
-    return nodes.get(id);
-  };
-  const edges = [];
-  const links = new Map();
-  for (const fact of facts) {
-    const time = factTime(fact);
-    const from = touch(fact.subject_id, fact.subject_name, fact.subject_kind);
-    from.facts.push(fact);
-    from.born = Math.min(from.born, time);
-    if (!fact.object_id) continue;
-    const to = touch(fact.object_id, fact.object_name, fact.object_kind);
-    if (to === from) continue;
-    to.facts.push(fact);
-    to.born = Math.min(to.born, time);
-    from.degree++;
-    to.degree++;
-    from.neighbors.add(to);
-    to.neighbors.add(from);
-    edges.push({ fact, from, to });
-    const key = from.id < to.id ? `${from.id} ${to.id}` : `${to.id} ${from.id}`;
-    if (!links.has(key)) links.set(key, { source: from, target: to, facts: [], forward: false, backward: false, born: Infinity });
-    const link = links.get(key);
-    link.facts.push(fact);
-    link.born = Math.min(link.born, time);
-    // Arrows point from the subject of a fact to its object; a pair with facts both ways gets two.
-    if (link.source === from) link.forward = true;
-    else link.backward = true;
-  }
-  const list = [...nodes.values()];
+  const list = body.nodes.map((node) => ({
+    id: node.id, name: node.name, kind: node.kind, facts: node.facts, born: new Date(node.first_at).getTime(),
+    x: NaN, y: NaN, degree: 0, neighbors: new Set(),
+  }));
+  const nodes = new Map(list.map((node) => [node.id, node]));
+  const links = body.links.map((link) => ({
+    id: `${link.source} ${link.target}`, source: nodes.get(link.source), target: nodes.get(link.target),
+    forward: link.forward, backward: link.backward, mentions: link.mentions, predicate: link.predicate,
+    facts: link.forward + link.backward + link.mentions, born: new Date(link.first_at).getTime(),
+  }));
   let kept = 0;
   for (const node of list) {
     const old = previous.get(node.id);
@@ -1027,22 +1054,40 @@ function buildGraph(facts) {
       kept++;
     }
   }
-  sunflower(list.filter((node) => !Number.isFinite(node.x)).sort((a, b) => b.degree - a.degree));
-  const times = list.map((node) => node.born).filter(Number.isFinite);
-  return {
+  const graph = {
     nodes: list,
-    edges,
-    links: [...links.values()],
+    links,
     kinds: [...new Set(list.map((node) => node.kind))],
-    total: facts.length,
-    limited: facts.length >= GRAPH_LIMIT,
-    span: times.length ? { start: Math.min(...times), end: Math.max(...times) } : null,
+    leftOut: body.total_nodes - list.length,
+    span: list.length ? { start: Math.min(...list.map((node) => node.born)), end: Math.max(...list.map((node) => node.born)) } : null,
     // The same scope keeps its zoom and position too.
     view: previous.size ? S.graph.view : null,
     // How hot the layout still is: 1 is a fresh start, 0 is settled.
     alpha: kept === list.length ? 0 : kept ? 0.4 : 1,
     stats: { started: 0, settledMs: null, ticks: 0, draws: 0, drawMs: 0, maxDrawMs: 0 },
   };
+  connect(graph);
+  sunflower(list.filter((node) => !Number.isFinite(node.x)).sort((a, b) => b.degree - a.degree));
+  return graph;
+}
+
+// Whether the link filters keep a link.
+function linkAllowed(link) {
+  const settings = getMapSettings();
+  const facts = settings.mentions ? link.facts : link.forward + link.backward;
+  return facts >= settings.minFacts;
+}
+
+// Who is linked to whom under the link filters. Node size, what lights up around a node and the
+// local graph all follow it.
+function connect(graph) {
+  for (const node of graph.nodes) node.neighbors.clear();
+  for (const link of graph.links) {
+    if (!linkAllowed(link)) continue;
+    link.source.neighbors.add(link.target);
+    link.target.neighbors.add(link.source);
+  }
+  for (const node of graph.nodes) node.degree = node.neighbors.size;
 }
 
 // New nodes start on a filled sunflower disk, in the order given, so the first sit in the middle.
@@ -1079,15 +1124,15 @@ function localGraph(center, depth) {
   for (const link of S.graph.links) {
     const a = copies.get(link.source);
     const b = copies.get(link.target);
-    if (!a || !b) continue;
+    if (!a || !b || !linkAllowed(link)) continue;
     a.neighbors.add(b);
     b.neighbors.add(a);
-    links.push({ source: a, target: b, facts: link.facts, forward: link.forward, backward: link.backward, born: link.born });
+    links.push({ ...link, source: a, target: b, global: link });
   }
   const nodes = [...copies.values()];
   sunflower([...nodes].sort((a, b) => a.distance - b.distance || b.degree - a.degree));
   return {
-    nodes, links, kinds: S.graph.kinds, center: copies.get(center), total: 0, limited: false, span: null, view: null, alpha: 1,
+    nodes, links, kinds: S.graph.kinds, center: copies.get(center), leftOut: 0, span: null, view: null, alpha: 1,
     stats: { started: 0, settledMs: null, ticks: 0, draws: 0, drawMs: 0, maxDrawMs: 0 },
   };
 }
@@ -1178,13 +1223,25 @@ function renderMap() {
     const check = (label, key, then) => h("label", { class: "map-check" },
       h("input", { type: "checkbox", checked: settings[key], onchange: (event) => { setMapSettings({ [key]: event.target.checked }); then(); } }),
       h("span", {}, label));
+    const minFacts = () => {
+      const label = h("span", {});
+      const name = () => { label.textContent = settings.minFacts === 1 ? "All links" : `${settings.minFacts}+ facts`; };
+      name();
+      return h("label", { class: "map-slider", title: "Hide links with fewer facts than this" }, label,
+        h("input", {
+          type: "range", min: 1, max: 20, step: 1, value: String(settings.minFacts), "aria-label": "Fewest facts a link needs",
+          oninput: (event) => { setMapSettings({ minFacts: Number(event.target.value) }); name(); engine.refilter(); },
+        }));
+    };
     panel.replaceChildren(
       h("div", { class: "map-panel-group" }, h("h3", {}, "Filters"),
         h("input", {
           class: "map-search", type: "search", placeholder: "Search names", "aria-label": "Show only names that match", value: settings.search,
           oninput: (event) => { setMapSettings({ search: event.target.value }); engine.refilter(); },
         }),
-        check("Unlinked", "unlinked", () => engine.refilter())),
+        check("Unlinked", "unlinked", () => engine.refilter()),
+        check("Mentions", "mentions", () => engine.refilter()),
+        minFacts()),
       h("div", { class: "map-panel-group" }, h("h3", {}, "Display"),
         check("Arrows", "arrows", () => engine.wake()),
         slider("Labels", "labels", 0.4, 2.5, 0.05, () => engine.wake()),
@@ -1221,7 +1278,7 @@ function renderMap() {
     legend,
     panel,
     readout,
-    h("div", { class: "map-note" }, graph.limited ? `Newest ${GRAPH_LIMIT} facts. Click anything for detail.` : "Click anything for detail. Drag to move, scroll to zoom."),
+    h("div", { class: "map-note" }, graph.leftOut > 0 ? `The ${graph.nodes.length} best linked, ${graph.leftOut} more not shown. Click anything for detail.` : "Click anything for detail. Drag to move, scroll to zoom."),
     h("div", { class: "map-controls" },
       settingsButton,
       graph.span && graph.span.end > graph.span.start && playButton,
@@ -1233,9 +1290,42 @@ function renderMap() {
 // Opens a person or thing in the drawer, from the Map tab or from the local graph.
 function selectEntity(node) {
   S.selectedNode = node.id;
-  S.drawer = { type: "entity", node };
+  S.drawer = { type: "entity", node, facts: null };
   renderDrawer();
   mainMap?.wake();
+  return loadDrawerFacts({ entity: node.id });
+}
+
+// Opens a link in the drawer: the facts that connect its two ends.
+function selectLink(link) {
+  S.selectedNode = null;
+  S.drawer = { type: "link", link, facts: null };
+  renderDrawer();
+  mainMap?.wake();
+  return loadDrawerFacts({ entity: link.source.id, other: link.target.id });
+}
+
+// Fills the open drawer's fact list in place, so its map keeps moving while the facts load.
+function loadDrawerFacts(about) {
+  const drawer = S.drawer;
+  return guarded(async () => {
+    const { facts } = await api(`facts?${scopeQuery({ state: "current", limit: DRAWER_LIMIT, ...about })}`);
+    if (S.drawer !== drawer) return;
+    drawer.facts = facts;
+    document.getElementById("drawer-facts")?.replaceWith(renderDrawerFacts(drawer));
+  });
+}
+
+// After the map is loaded again, an open drawer follows its node or link into the new graph.
+function rebindDrawer() {
+  const { type, node, link } = S.drawer || {};
+  if (type === "entity") {
+    const found = S.graph.nodes.find((item) => item.id === node.id);
+    if (found) selectEntity(found);
+  } else if (type === "link") {
+    const found = S.graph.links.find((item) => item.id === link.id);
+    if (found) selectLink(found);
+  }
 }
 
 // The drawer's small map of the node and what is near it.
@@ -1297,7 +1387,7 @@ function mapEngine(graph, options = {}) {
     .alphaDecay(0.03)
     .velocityDecay(0.4)
     .force("link", linkForce)
-    .force("charge", d3.forceManyBody().theta(0.9).distanceMax(500))
+    .force("charge", d3.forceManyBody().theta(0.9).distanceMax(900))
     .force("x", d3.forceX(0))
     .force("y", d3.forceY(0))
     .force("collide", d3.forceCollide().strength(0.7));
@@ -1316,11 +1406,13 @@ function mapEngine(graph, options = {}) {
   // The forces read the settings each time they are set, so a slider applies at once.
   function applyForces() {
     linkForce
-      .distance((link) => (38 + 4 * Math.sqrt(link.source.degree + link.target.degree)) * settings.linkDistance)
+      .distance((link) => (45 + 9 * Math.sqrt(link.source.degree + link.target.degree)) * settings.linkDistance)
       // d3's own default strength, scaled: weaker for links of busy nodes, so hubs do not collapse.
-      .strength((link) => Math.min(1, settings.linkStrength / Math.max(1, Math.min(link.source.neighbors.size, link.target.neighbors.size))));
-    sim.force("charge").strength((node) => (-70 - 30 * Math.sqrt(node.degree)) * settings.repel);
-    sim.force("x").strength(settings.center);
+      // A link that no fact states pulls half as much.
+      .strength((link) => Math.min(1, (link.forward + link.backward ? 1 : 0.5) * settings.linkStrength / Math.max(1, Math.min(link.source.neighbors.size, link.target.neighbors.size))));
+    sim.force("charge").strength((node) => (-120 - 90 * Math.sqrt(node.degree)) * settings.repel);
+    // Weaker sideways, so the map takes the shape of the wide canvas. The small local map is square.
+    sim.force("x").strength(settings.center * (local ? 1 : 0.4));
     sim.force("y").strength(settings.center);
     sim.force("collide").radius((node) => radius(node) + 4);
   }
@@ -1336,9 +1428,10 @@ function mapEngine(graph, options = {}) {
   }
 
   function refilter(first) {
+    if (!local) connect(graph);
     const nodes = graph.nodes.filter(visible);
     const keep = new Set(nodes);
-    const links = graph.links.filter((link) => link.born <= cutoff && keep.has(link.source) && keep.has(link.target));
+    const links = graph.links.filter((link) => link.born <= cutoff && keep.has(link.source) && keep.has(link.target) && linkAllowed(link));
     const key = `${nodes.length} ${links.length} ${nodes.map((node) => node.id).join(",")}`;
     if (!first && key === shownKey) return;
     // During the timelapse a node appears beside a neighbour that is already there.
@@ -1567,13 +1660,17 @@ function mapEngine(graph, options = {}) {
         if (link.backward) arrowHead(link.target, link.source, lineWidth);
       }
     };
+    const picked = S.drawer?.type === "link" ? S.drawer.link.id : null;
     for (const link of shown.links) {
-      const on = link === hoverLink || (focus && (link.source === focus || link.target === focus));
-      link.fade = ease(link.fade, focus && !on ? 0.12 : 1);
+      const on = link === hoverLink || link.id === picked || (focus && (link.source === focus || link.target === focus));
+      link.fade = ease(link.fade, (focus || picked) && !on ? 0.12 : 1);
       link.glow = ease(link.glow, on ? 1 : 0);
       const plain = link.fade * (1 - link.glow);
-      if (plain > 0.01) stroke(link, colors.line, thin, plain);
-      if (link.glow > 0.01) stroke(link, colors.accent, thick, link.glow);
+      // A link no fact states is thinner and fainter, and both links get heavier with more facts.
+      const stated = link.forward + link.backward > 0;
+      const weight = (stated ? 1 : 0.6) + 0.25 * Math.log2(link.facts);
+      if (plain > 0.01) stroke(link, colors.line, thin * weight, plain * (stated ? 1 : Math.min(1, 0.4 + 0.12 * Math.log2(link.facts))));
+      if (link.glow > 0.01) stroke(link, colors.accent, thick * weight, link.glow);
     }
 
     for (const node of shown.nodes) {
@@ -1651,7 +1748,7 @@ function mapEngine(graph, options = {}) {
       ctx.fillStyle = color;
       ctx.fillText(text, x, y);
     };
-    const order = [...shown.nodes].sort((a, b) => (near.has(b) - near.has(a)) || (b.degree - a.degree) || (b.facts.length - a.facts.length));
+    const order = [...shown.nodes].sort((a, b) => (near.has(b) - near.has(a)) || (b.degree - a.degree) || (b.facts - a.facts));
     for (const node of order) {
       const forced = near.has(node);
       const want = forced || local ? 1 : labelAlpha(node, k * settings.labels) * (focus ? 0.25 : 1);
@@ -1660,12 +1757,13 @@ function mapEngine(graph, options = {}) {
       label(node, shorten(node.name, local ? 22 : 28), x, y, want, forced || !focus ? colors.ink : colors.ink2, node === focus);
     }
     for (const link of shown.links) {
-      const on = focus && (link.source === focus || link.target === focus);
+      // Only what a fact states has a word for the link. Mentions are counted when pointed at.
+      const on = link === hoverLink || (focus && link.predicate && (link.source === focus || link.target === focus));
       if (!on && !link.labelFade) continue;
-      const more = link.facts.length > 1 ? ` +${link.facts.length - 1}` : "";
+      const more = link.facts > 1 ? ` +${link.facts - 1}` : "";
       const x = view.x + ((link.source.x + link.target.x) / 2) * k;
       const y = view.y + ((link.source.y + link.target.y) / 2) * k - 8;
-      label(link, `${humanize(link.facts[0].predicate)}${more}`, x, y, on && !local ? 1 : 0, colors.accentInk, false);
+      label(link, link.predicate ? `${humanize(link.predicate)}${more}` : factCount(link.facts), x, y, on && !local ? 1 : 0, colors.accentInk, false);
     }
     ctx.globalAlpha = 1;
   }
@@ -1730,15 +1828,20 @@ function mapEngine(graph, options = {}) {
   }
 
   function linkAt({ x, y }) {
-    const reach = 5 / view.k;
+    let best = null;
+    let bestDistance = 5 / view.k;
     for (const link of shown.links) {
       const { source: a, target: b } = link;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy || 1)));
-      if (Math.hypot(a.x + t * dx - x, a.y + t * dy - y) < reach) return link;
+      const distance = Math.hypot(a.x + t * dx - x, a.y + t * dy - y);
+      if (distance < bestDistance) {
+        best = link;
+        bestDistance = distance;
+      }
     }
-    return null;
+    return best;
   }
 
   function point(node, link) {
@@ -1747,8 +1850,8 @@ function mapEngine(graph, options = {}) {
     hoverLink = link;
     canvas.style.cursor = node || link ? "pointer" : "";
     canvas.title = node
-      ? `${node.name}: ${node.facts.length} fact${node.facts.length === 1 ? "" : "s"}`
-      : link ? link.facts.map((fact) => fact.statement).join("\n") : "";
+      ? `${node.name}: ${factCount(node.facts)}`
+      : link ? `${link.source.name} and ${link.target.name}: ${factCount(link.facts)}` : "";
     wake();
   }
 
@@ -1822,8 +1925,8 @@ function mapEngine(graph, options = {}) {
     } else if (drag.node) {
       selectEntity(drag.node.global || drag.node);
     } else if (drag.link) {
-      openFact(drag.link.facts[0].id);
-    } else if (!local && S.selectedNode) {
+      selectLink(drag.link.global || drag.link);
+    } else if (!local && S.drawer) {
       closeSelection();
     }
     drag = null;
@@ -1845,7 +1948,7 @@ function mapEngine(graph, options = {}) {
   const keys = h("div", { class: "map-keys", "aria-label": local ? "People and things nearby" : "People and things on the map" });
   function drawKeys() {
     keys.replaceChildren(...[...shown.nodes].sort((a, b) => b.degree - a.degree || a.name.localeCompare(b.name)).map((node) => h("button", {
-      "aria-label": `${node.name}, ${node.facts.length} fact${node.facts.length === 1 ? "" : "s"}`,
+      "aria-label": `${node.name}, ${factCount(node.facts)}`,
       onfocus: () => { keyFocus = node; bringIntoView(node); wake(); },
       onblur: () => { if (keyFocus === node) keyFocus = null; wake(); },
       onclick: () => selectEntity(node.global || node),
@@ -1899,7 +2002,7 @@ function renderTimeline() {
         h("span", {}, h("span", { class: "key-swatch", css: { background: "var(--accent)" } }), "True now"),
         h("span", {}, h("span", { class: "key-swatch", css: { background: "var(--past-soft)", "box-shadow": "inset 0 0 0 1px var(--line-strong)" } }), "Replaced or ended"),
         h("span", {}, h("span", { class: "key-swatch", css: { background: "var(--red-soft)" } }), "Retracted")),
-      h("span", { class: "toolbar-note" }, facts.length >= GRAPH_LIMIT ? `Newest ${GRAPH_LIMIT} facts. What changed comes first.` : "What changed comes first")),
+      h("span", { class: "toolbar-note" }, facts.length >= TIMELINE_LIMIT ? `Newest ${TIMELINE_LIMIT} facts. What changed comes first.` : "What changed comes first")),
     h("div", { class: "axis" }, ticks),
     order.map((lane) => h("div", { class: "lane" },
       h("div", { class: "lane-label", title: `${lane.subject}: ${humanize(lane.predicate)}` },
@@ -2039,7 +2142,7 @@ function renderInsightReview({ insight, sources, replaces }) {
     h("div", { class: "meta" },
       h("span", {}, LEVEL[insight.level]?.[0] || insight.level),
       h("span", {}, TRUST[insight.trust]?.[0] || insight.trust),
-      h("span", {}, `by ${insight.written_by}`),
+      h("span", {}, `by ${writtenBy(insight.written_by)}`),
       h("span", {}, `added ${ago(insight.recorded_at)}`)),
     replaces && h("div", { class: "quote" }, h("span", { class: "quote-label" }, "Would replace"), replaces.statement),
     h("div", { class: "quote" }, h("span", { class: "quote-label" }, `Built on ${insight.sources.length} source${insight.sources.length === 1 ? "" : "s"}`),
@@ -2078,7 +2181,7 @@ function renderPageEdit({ version, current }) {
       h("span", {}, `version ${version.version}`),
       h("span", {}, base),
       h("span", {}, TRUST[version.trust]?.[0] || version.trust),
-      h("span", {}, `by ${version.edited_by}`),
+      h("span", {}, `by ${writtenBy(version.edited_by)}`),
       h("span", {}, `added ${ago(version.edited_at)}`)),
     version.summary && h("div", { class: "quote" }, h("span", { class: "quote-label" }, "What changed"), version.summary),
     conflict && h("div", { class: "alert", role: "alert" }, VERSION_CONFLICT),
@@ -2190,6 +2293,7 @@ const VERSION_STATUS = {
 
 // "New page": a name, then the editor opens on an empty page; saving creates it.
 function renderNewPage() {
+  if (CLOUD) return null;
   const scope = S.scope;
   const start = () => openDialog({
     title: "New page",
@@ -2212,7 +2316,7 @@ function renderPages() {
     `${pending} edit${pending === 1 ? "" : "s"} waiting for review`);
   if (!S.pages.length) {
     return h("div", { class: "empty" }, h("h2", {}, "No pages yet"),
-      h("p", {}, "Runbooks, guides and other pages for this space show up here. Start one with New page, or let your agent write one."),
+      h("p", {}, `Runbooks, guides and other pages for this space show up here. ${CLOUD ? "Ask your agent to write one." : "Start one with New page, or let your agent write one."}`),
       h("p", { css: { "margin-top": "10px" } }, renderNewPage()),
       waiting && h("p", { css: { "margin-top": "10px" } }, waiting));
   }
@@ -2258,7 +2362,7 @@ function renderPage() {
           latest && h("button", { class: "link-btn", onclick: () => openPage(slug) }, `Read version ${latest.version}, the current one`)),
         h("div", { class: "page-head" },
           h("h2", { class: "page-title" }, data.title),
-          !older && h("button", {
+          !older && !CLOUD && h("button", {
             class: "btn",
             disabled: S.editing === slug,
             onclick: () => editInEditor(slug),
@@ -2267,7 +2371,7 @@ function renderPage() {
           h("span", { class: `pill ${older ? "past" : "current"}` }, older ? "Older version" : "Current"),
           h("span", {}, `version ${data.version}`),
           h("span", {}, TRUST[data.trust]?.[0] || data.trust),
-          h("span", {}, `by ${data.edited_by}`),
+          h("span", {}, `by ${writtenBy(data.edited_by)}`),
           h("span", { title: data.edited_at }, `edited ${ago(data.edited_at)}`)),
         data.summary && h("div", { class: "quote" }, h("span", { class: "quote-label" }, "What changed"), data.summary),
         renderPageBody(data.body)),
@@ -2304,7 +2408,7 @@ function renderVersionRow(item, shown) {
   const readable = item.status === "active" || item.status === "superseded";
   const content = [
     h("div", { class: "version-top" }, h("strong", {}, `Version ${item.version}`), h("span", { class: `pill ${kind}` }, label)),
-    h("div", { class: "meta" }, h("span", {}, `by ${item.edited_by}`), h("span", {}, ago(item.edited_at))),
+    h("div", { class: "meta" }, h("span", {}, `by ${writtenBy(item.edited_by)}`), h("span", {}, ago(item.edited_at))),
     item.summary && h("div", { class: "version-summary" }, item.summary),
   ];
   if (item.status === "quarantined") {
@@ -2335,23 +2439,47 @@ function renderDrawer() {
   document.getElementById("drawer")?.remove();
   if (!S.drawer || !S.token) return;
   const { type } = S.drawer;
-  const content = type === "entity" ? renderEntityDrawer(S.drawer.node)
+  const content = type === "entity" ? renderEntityDrawer(S.drawer)
+    : type === "link" ? renderLinkDrawer(S.drawer)
     : type === "insight" ? renderInsightDrawer(S.drawer) : renderFactDrawer(S.drawer);
   document.body.append(h("aside", { class: "drawer", id: "drawer", "aria-label": "Detail" },
     h("div", { class: "drawer-head" },
-      h("strong", {}, type === "entity" ? humanize(S.drawer.node.kind) : type === "insight" ? "Insight" : "Fact"),
+      h("strong", {}, type === "entity" ? humanize(S.drawer.node.kind) : type === "link" ? "Link" : type === "insight" ? "Insight" : "Fact"),
       h("span", { class: "spacer" }),
       h("button", { class: "icon-btn", "aria-label": "Close", title: "Close (Esc)", onclick: closeDrawer }, icon(ICONS.close))),
     h("div", { class: "drawer-body" }, content)));
 }
 
-function renderEntityDrawer(node) {
+function renderEntityDrawer(drawer) {
+  const { node } = drawer;
   return h("div", {},
     h("div", { class: "drawer-title" }, node.name),
-    h("div", { class: "meta" }, `${node.facts.length} fact${node.facts.length === 1 ? "" : "s"} known now`),
+    h("div", { class: "meta" }, `${factCount(node.facts)} known now`),
     renderLocalMap(node),
-    h("div", { class: "section" }, h("h3", {}, "What is known"),
-      node.facts.map((fact) => h("button", { class: "mini-row", onclick: () => openFact(fact.id) }, fact.statement))));
+    renderDrawerFacts(drawer));
+}
+
+function renderLinkDrawer(drawer) {
+  const { source, target } = drawer.link;
+  const end = (node) => h("button", { class: "link-btn", onclick: () => selectEntity(node) }, node.name);
+  return h("div", {},
+    h("div", { class: "drawer-title" }, end(source), " and ", end(target)),
+    h("div", { class: "meta" }, `${factCount(drawer.link.facts)} connect them now`),
+    renderDrawerFacts(drawer));
+}
+
+// The facts behind a node or a link. For a link, the ones that state it come before the ones about
+// one end that only name the other.
+function renderDrawerFacts({ type, node, link, facts }) {
+  const total = (node || link).facts;
+  const list = (title, items) => items.length > 0 && h("div", { class: "section" }, h("h3", {}, title),
+    items.map((fact) => h("button", { class: "mini-row", onclick: () => openFact(fact.id) }, fact.statement)));
+  const states = (fact) => fact.object_id === link.source.id || fact.object_id === link.target.id;
+  return h("div", { id: "drawer-facts" },
+    facts === null ? loading()
+      : type === "link" ? [list("Facts that state the link", facts.filter(states)), list("Facts that mention both", facts.filter((fact) => !states(fact)))]
+        : list("What is known", facts),
+    facts !== null && total > facts.length && h("div", { class: "meta" }, `The newest ${facts.length} of ${factCount(total)}.`));
 }
 
 function renderFactDrawer({ fact, history, sources }) {
@@ -2405,7 +2533,7 @@ function renderInsightDrawer({ insight }) {
       h("dt", {}, "True from"), h("dd", {}, date(insight.valid_from)),
       insight.valid_to && [h("dt", {}, "Until"), h("dd", {}, date(insight.valid_to))],
       h("dt", {}, "Learned"), h("dd", {}, `${date(insight.recorded_at)} (${ago(insight.recorded_at)})`),
-      h("dt", {}, "Written by"), h("dd", {}, insight.written_by),
+      h("dt", {}, "Written by"), h("dd", {}, writtenBy(insight.written_by)),
       h("dt", {}, "Trust"), h("dd", {}, trust[0], trust[1] && h("div", { class: "help" }, trust[1])),
       h("dt", {}, "Space"), h("dd", {}, insight.scope)),
     insight.superseded_by && h("div", { class: "section" },
@@ -2427,7 +2555,7 @@ function renderInsightDrawer({ insight }) {
       h("button", { class: "btn primary", onclick: (event) => { event.target.disabled = true; decideInsight(insight.id, "approve"); } }, "Approve"),
       h("button", { class: "btn danger", onclick: (event) => { event.target.disabled = true; decideInsight(insight.id, "reject"); } }, "Reject")),
     (insight.status === "active" || insight.status === "stale") && h("div", { class: "actions" },
-      h("button", { class: "btn danger", onclick: () => retireInsight(insight) }, "Retire")));
+      reviewsHere(insight.scope) && h("button", { class: "btn danger", onclick: () => retireInsight(insight) }, "Retire")));
 }
 
 // One source as it is now: a fact or a lower insight, which opens in this drawer. What changed is
@@ -2472,7 +2600,13 @@ async function start() {
   const theme = storageGet(localStorage, "memoryos-theme");
   if (theme) document.documentElement.dataset.theme = theme;
   const match = location.hash.match(/t=([^&]+)/);
-  if (match) {
+  if (CLOUD) {
+    // The session is a cookie this script cannot read. The header only shows the request is ours.
+    S.token = "page";
+    readSignInProblem();
+    readInvite();
+    await guarded(loadAccount);
+  } else if (match) {
     S.token = decodeURIComponent(match[1]);
     storageSet(sessionStorage, "memoryos-token", S.token);
     history.replaceState(null, "", location.pathname);
@@ -2480,7 +2614,7 @@ async function start() {
     S.token = storageGet(sessionStorage, "memoryos-token") || "";
   }
   render();
-  if (!S.token) return;
+  if (!S.token || (CLOUD && !account)) return;
   await guarded(async () => {
     await Promise.all([loadScopes(), loadHealth()]);
     S.signature = countsSignature();
@@ -2488,8 +2622,12 @@ async function start() {
     await loadTab();
     render();
   });
-  setInterval(() => { if (!document.hidden) refresh(true); }, REFRESH_MS);
-  addEventListener("focus", () => refresh(true));
+  await offerInvite();
+  const signedOut = () => CLOUD && !account;
+  setInterval(() => { if (!document.hidden && !signedOut()) refresh(true); }, REFRESH_MS);
+  addEventListener("focus", () => { if (!signedOut()) refresh(true); });
+  // An invite link opened in this tab changes only the end of the address, which loads nothing.
+  if (CLOUD) addEventListener("hashchange", () => { readInvite(); offerInvite(); });
 }
 
 start();

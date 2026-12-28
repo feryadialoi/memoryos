@@ -13,7 +13,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{AssertSqlSafe, PgConnection, Row};
 use uuid::Uuid;
 
-use crate::{db, validate};
+use crate::{db, links, validate};
 
 /// Guards the supersession walk against corrupted data. Real chains are far shorter.
 const MAX_CHAIN_STEPS: usize = 10_000;
@@ -519,7 +519,12 @@ pub(crate) fn highest_trust(trusts: Vec<String>) -> Result<Option<Trust>> {
 /// trust among them, capped at their current trust, so a poisoned fact cannot stay active on the
 /// trust of the source that was purged and no fact gains trust. The caller holds the episode row
 /// lock.
-pub(crate) async fn purge_episode(conn: &mut PgConnection, id: Uuid) -> Result<PurgeOutcome> {
+pub(crate) async fn purge_episode(
+    conn: &mut PgConnection,
+    ctx: &RequestContext,
+    scope: &Scope,
+    id: Uuid,
+) -> Result<PurgeOutcome> {
     // Lock before deciding: a concurrent corroboration holds these rows until it commits, and the
     // next statement then sees the source it added.
     let linked: Vec<Uuid> = sqlx::query_scalar(
@@ -665,7 +670,10 @@ pub(crate) async fn purge_episode(conn: &mut PgConnection, id: Uuid) -> Result<P
         .map_err(db)?;
     }
 
-    remove_aliases_only_from(conn, id).await?;
+    let mut renamed: Vec<Uuid> = remove_aliases_only_from(conn, id).await?;
+    renamed.extend(&touched_entities);
+    // Read before the deletes below cascade: these facts may name another entity afterwards.
+    let unlinked = links::facts_mentioning(conn, &renamed).await?;
 
     let facts_deleted = sqlx::query("DELETE FROM facts WHERE id = ANY($1)")
         .bind(&doomed_ids)
@@ -680,6 +688,7 @@ pub(crate) async fn purge_episode(conn: &mut PgConnection, id: Uuid) -> Result<P
         .map_err(db)?
         .rows_affected();
     let entities_deleted = delete_orphan_entities(conn, touched_entities).await?;
+    links::relink(conn, ctx, scope, unlinked).await?;
 
     Ok(PurgeOutcome {
         report: PurgeReport {
@@ -747,8 +756,9 @@ async fn reopen_closed_by(
     Ok(())
 }
 
-/// Takes back the aliases this episode earned, unless another episode earned the same one.
-async fn remove_aliases_only_from(conn: &mut PgConnection, episode_id: Uuid) -> Result<()> {
+/// Takes back the aliases this episode earned, unless another episode earned the same one. Returns
+/// the entities that may have lost one.
+async fn remove_aliases_only_from(conn: &mut PgConnection, episode_id: Uuid) -> Result<Vec<Uuid>> {
     let earned = sqlx::query(
         "DELETE FROM entity_alias_sources WHERE episode_id = $1 \
          RETURNING entity_id, alias_key, alias",
@@ -775,7 +785,10 @@ async fn remove_aliases_only_from(conn: &mut PgConnection, episode_id: Uuid) -> 
         .await
         .map_err(db)?;
     }
-    Ok(())
+    earned
+        .iter()
+        .map(|row| row.try_get("entity_id").map_err(db))
+        .collect()
 }
 
 /// A fact whose `superseded_by` is the key it is stored under in `closed_facts`.

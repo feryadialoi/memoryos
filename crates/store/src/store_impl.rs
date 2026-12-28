@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use memoryos_core::{
     normalize_name, ApiKey, Block, BlockVersion, Entity, Episode, Error, Fact, FactFilter, FactOp,
     FactStatus, GraphNeighborhood, Insight, InsightDetail, InsightFilter, InsightSourceRef,
-    MemoryStore, NewEntity, NewEpisode, NewInsight, NewPageVersion, Page, PageSectionHit,
+    MemoryStore, Mention, NewEntity, NewEpisode, NewInsight, NewPageVersion, Page, PageSectionHit,
     PageSummary, PageVersion, PendingPageVersion, PurgeReport, RequestContext, Result, Scope,
     ScoredFact, ScoredInsight, Trust,
 };
@@ -18,7 +18,7 @@ use sqlx::{AssertSqlSafe, PgConnection, Row};
 use uuid::Uuid;
 
 use crate::rows::{self, visible, API_KEY_COLS, BLOCK_COLS, ENTITY_COLS, EPISODE_COLS, FACT_COLS};
-use crate::{db, facts, insight_rules, insights, pages, validate, PgStore};
+use crate::{db, facts, insight_rules, insights, links, pages, validate, PgStore};
 
 /// Hard cap on `neighbors`, so a depth-5 walk through a hub cannot load an unbounded graph, whatever
 /// limit the caller asks for.
@@ -92,6 +92,161 @@ async fn lock_quarantined(conn: &mut PgConnection, id: Uuid) -> Result<Quarantin
         )));
     }
     Ok(state)
+}
+
+impl PgStore {
+    /// [`MemoryStore::neighbors`] that also walks from an entity to the facts mentioning it, and
+    /// from a fact to the entities it mentions, and returns those mentions.
+    pub async fn neighbors_with_mentions(
+        &self,
+        ctx: &RequestContext,
+        scopes: &[Scope],
+        root: Uuid,
+        depth: i32,
+        filter: &FactFilter,
+        edge_limit: i64,
+    ) -> Result<GraphNeighborhood> {
+        self.walk(ctx, scopes, root, depth, filter, edge_limit, true)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn walk(
+        &self,
+        ctx: &RequestContext,
+        scopes: &[Scope],
+        root: Uuid,
+        depth: i32,
+        filter: &FactFilter,
+        edge_limit: i64,
+        follow_mentions: bool,
+    ) -> Result<GraphNeighborhood> {
+        if !(1..=5).contains(&depth) {
+            return Err(Error::InvalidInput(format!(
+                "depth must be in 1..=5, got {depth}"
+            )));
+        }
+        if edge_limit < 1 {
+            return Err(Error::InvalidInput(format!(
+                "edge_limit must be positive, got {edge_limit}"
+            )));
+        }
+        let edge_limit = edge_limit.min(MAX_GRAPH_EDGES);
+        let scope_texts = validate::scope_strings(scopes);
+        let mut tx = self.tenant_tx(ctx).await?;
+        let root_row = sqlx::query("SELECT id FROM entities WHERE id = $1 AND scope = ANY($2)")
+            .bind(root)
+            .bind(&scope_texts)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        if root_row.is_none() {
+            return Err(Error::NotFound(format!("entity {root}")));
+        }
+
+        // Breadth-first. `seen` holds every visited entity, so a cycle adds nothing to the next
+        // frontier and the walk stops. Facts without an object are included: they describe the
+        // entity and retrieval uses them as graph-expanded candidates.
+        //
+        // Each frontier entity walks its own index newest first and stops at the limit, so a hub
+        // costs the limit and not its edge count. Rows are loaded only for the ids that win.
+        let filter_sql = visible(3, 4);
+        // Off for recall, whose ranking was measured without mentions.
+        let by_mention = if follow_mentions {
+            format!(
+                "UNION ALL \
+                 (SELECT f.id FROM fact_mentions m JOIN facts f ON f.id = m.fact_id \
+                  WHERE m.entity_id = frontier.entity_id AND f.scope = ANY($1) \
+                      AND NOT f.id = ANY($6) AND {filter_sql} \
+                  ORDER BY m.fact_id DESC LIMIT $5)"
+            )
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "WITH hits AS MATERIALIZED ( \
+                 SELECT DISTINCT h.id FROM unnest($2::uuid[]) AS frontier(entity_id) \
+                 CROSS JOIN LATERAL ( \
+                     (SELECT f.id FROM facts f \
+                      WHERE f.subject_id = frontier.entity_id AND f.scope = ANY($1) \
+                          AND NOT f.id = ANY($6) AND {filter_sql} \
+                      ORDER BY f.id DESC LIMIT $5) \
+                     UNION ALL \
+                     (SELECT f.id FROM facts f \
+                      WHERE f.object_id = frontier.entity_id AND f.scope = ANY($1) \
+                          AND NOT f.id = ANY($6) AND {filter_sql} \
+                      ORDER BY f.id DESC LIMIT $5) {by_mention}) h \
+                 ORDER BY h.id DESC LIMIT $5) \
+             SELECT {FACT_COLS} FROM hits JOIN facts f ON f.id = hits.id ORDER BY f.id DESC"
+        );
+        let mut seen = BTreeSet::from([root]);
+        let mut seen_edges: Vec<Uuid> = Vec::new();
+        let mut edges = Vec::new();
+        let mut mentions: Vec<Mention> = Vec::new();
+        let mut frontier = vec![root];
+        for _ in 0..depth {
+            if frontier.is_empty() {
+                break;
+            }
+            let remaining = edge_limit - edges.len() as i64;
+            if remaining <= 0 {
+                tracing::debug!(%root, depth, edge_limit, "graph walk stopped at the edge limit");
+                break;
+            }
+            let found = sqlx::query(AssertSqlSafe(sql.as_str()))
+                .bind(&scope_texts)
+                .bind(&frontier)
+                .bind(filter.as_of)
+                .bind(filter.known_at)
+                .bind(remaining)
+                .bind(&seen_edges)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+            let mut next = Vec::new();
+            for row in &found {
+                let fact = rows::fact(row)?;
+                seen_edges.push(fact.id);
+                for entity in std::iter::once(fact.subject_id).chain(fact.object_id) {
+                    if seen.insert(entity) {
+                        next.push(entity);
+                    }
+                }
+                edges.push(fact);
+            }
+            if follow_mentions {
+                let ids: Vec<Uuid> = edges[edges.len() - found.len()..]
+                    .iter()
+                    .map(|fact: &Fact| fact.id)
+                    .collect();
+                let named = links::mentions_in(&mut tx, &ids).await?;
+                next.extend(
+                    named
+                        .iter()
+                        .map(|m| m.entity_id)
+                        .filter(|id| seen.insert(*id)),
+                );
+                mentions.extend(named);
+            }
+            frontier = next;
+        }
+
+        let ids: Vec<Uuid> = seen.into_iter().collect();
+        let sql = format!("SELECT {ENTITY_COLS} FROM entities WHERE id = ANY($1) ORDER BY id");
+        let found = sqlx::query(AssertSqlSafe(sql))
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+        let entities = found.iter().map(rows::entity).collect::<Result<_>>()?;
+        tx.commit().await.map_err(db)?;
+        Ok(GraphNeighborhood {
+            root,
+            entities,
+            edges,
+            mentions,
+        })
+    }
 }
 
 #[async_trait]
@@ -183,13 +338,17 @@ impl MemoryStore for PgStore {
 
     async fn purge_episode(&self, ctx: &RequestContext, id: Uuid) -> Result<PurgeReport> {
         let mut tx = self.tenant_tx(ctx).await?;
-        sqlx::query("SELECT id FROM episodes WHERE id = $1 FOR UPDATE")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?
-            .ok_or_else(|| Error::NotFound(format!("episode {id}")))?;
-        let outcome = facts::purge_episode(&mut tx, id).await?;
+        let scope: Scope =
+            sqlx::query_scalar::<_, String>("SELECT scope FROM episodes WHERE id = $1 FOR UPDATE")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(db)?
+                .ok_or_else(|| Error::NotFound(format!("episode {id}")))?
+                .parse()
+                .map_err(|_| Error::Storage("episode has an invalid scope".into()))?;
+        links::lock_scope(&mut tx, ctx, &scope).await?;
+        let outcome = facts::purge_episode(&mut tx, ctx, &scope, id).await?;
         insights::facts_changed(&mut tx, ctx, &outcome.touched).await?;
         let mut detail = facts::purge_detail(&outcome.report);
         detail["facts_requarantined"] = json!(outcome.facts_requarantined);
@@ -200,6 +359,7 @@ impl MemoryStore for PgStore {
 
     async fn purge_scope(&self, ctx: &RequestContext, scope: &Scope) -> Result<PurgeReport> {
         let mut tx = self.tenant_tx(ctx).await?;
+        links::lock_scope(&mut tx, ctx, scope).await?;
         let report = facts::purge_scope(&mut tx, scope).await?;
         let mut detail = facts::purge_detail(&report);
         detail["scope"] = json!(scope.to_string());
@@ -245,7 +405,9 @@ impl MemoryStore for PgStore {
             scope,
             trust,
         };
+        links::lock_scope(&mut tx, ctx, &episode.scope).await?;
         let inserted = facts::apply_ops(&mut tx, ctx, &episode, &ops).await?;
+        links::after_commit(&mut tx, ctx, &episode.scope, &inserted).await?;
         insights::after_apply(&mut tx, ctx, &insight_rules::op_fact_ids(&ops), &inserted).await?;
 
         sqlx::query("UPDATE episodes SET processed_at = now() WHERE id = $1")
@@ -367,7 +529,8 @@ impl MemoryStore for PgStore {
                  aliases = CASE WHEN $2 = ANY(aliases) THEN aliases \
                      ELSE array_append(aliases, $2) END, \
                  alias_keys = CASE WHEN $3 = ANY(alias_keys) THEN alias_keys \
-                     ELSE array_append(alias_keys, $3) END \
+                     ELSE array_append(alias_keys, $3) END, \
+                 linked = linked AND $3 = ANY(alias_keys) \
              WHERE id = $1",
         )
         .bind(id)
@@ -779,103 +942,8 @@ impl MemoryStore for PgStore {
         filter: &FactFilter,
         edge_limit: i64,
     ) -> Result<GraphNeighborhood> {
-        if !(1..=5).contains(&depth) {
-            return Err(Error::InvalidInput(format!(
-                "depth must be in 1..=5, got {depth}"
-            )));
-        }
-        if edge_limit < 1 {
-            return Err(Error::InvalidInput(format!(
-                "edge_limit must be positive, got {edge_limit}"
-            )));
-        }
-        let edge_limit = edge_limit.min(MAX_GRAPH_EDGES);
-        let scope_texts = validate::scope_strings(scopes);
-        let mut tx = self.tenant_tx(ctx).await?;
-        let root_row = sqlx::query("SELECT id FROM entities WHERE id = $1 AND scope = ANY($2)")
-            .bind(root)
-            .bind(&scope_texts)
-            .fetch_optional(&mut *tx)
+        self.walk(ctx, scopes, root, depth, filter, edge_limit, false)
             .await
-            .map_err(db)?;
-        if root_row.is_none() {
-            return Err(Error::NotFound(format!("entity {root}")));
-        }
-
-        // Breadth-first. `seen` holds every visited entity, so a cycle adds nothing to the next
-        // frontier and the walk stops. Facts without an object are included: they describe the
-        // entity and retrieval uses them as graph-expanded candidates.
-        //
-        // Each frontier entity walks its own index newest first and stops at the limit, so a hub
-        // costs the limit and not its edge count. Rows are loaded only for the ids that win.
-        let filter_sql = visible(3, 4);
-        let sql = format!(
-            "WITH hits AS MATERIALIZED ( \
-                 SELECT DISTINCT h.id FROM unnest($2::uuid[]) AS frontier(entity_id) \
-                 CROSS JOIN LATERAL ( \
-                     (SELECT f.id FROM facts f \
-                      WHERE f.subject_id = frontier.entity_id AND f.scope = ANY($1) \
-                          AND NOT f.id = ANY($6) AND {filter_sql} \
-                      ORDER BY f.id DESC LIMIT $5) \
-                     UNION ALL \
-                     (SELECT f.id FROM facts f \
-                      WHERE f.object_id = frontier.entity_id AND f.scope = ANY($1) \
-                          AND NOT f.id = ANY($6) AND {filter_sql} \
-                      ORDER BY f.id DESC LIMIT $5)) h \
-                 ORDER BY h.id DESC LIMIT $5) \
-             SELECT {FACT_COLS} FROM hits JOIN facts f ON f.id = hits.id ORDER BY f.id DESC"
-        );
-        let mut seen = BTreeSet::from([root]);
-        let mut seen_edges: Vec<Uuid> = Vec::new();
-        let mut edges = Vec::new();
-        let mut frontier = vec![root];
-        for _ in 0..depth {
-            if frontier.is_empty() {
-                break;
-            }
-            let remaining = edge_limit - edges.len() as i64;
-            if remaining <= 0 {
-                tracing::debug!(%root, depth, edge_limit, "graph walk stopped at the edge limit");
-                break;
-            }
-            let found = sqlx::query(AssertSqlSafe(sql.as_str()))
-                .bind(&scope_texts)
-                .bind(&frontier)
-                .bind(filter.as_of)
-                .bind(filter.known_at)
-                .bind(remaining)
-                .bind(&seen_edges)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(db)?;
-            let mut next = Vec::new();
-            for row in &found {
-                let fact = rows::fact(row)?;
-                seen_edges.push(fact.id);
-                for entity in std::iter::once(fact.subject_id).chain(fact.object_id) {
-                    if seen.insert(entity) {
-                        next.push(entity);
-                    }
-                }
-                edges.push(fact);
-            }
-            frontier = next;
-        }
-
-        let ids: Vec<Uuid> = seen.into_iter().collect();
-        let sql = format!("SELECT {ENTITY_COLS} FROM entities WHERE id = ANY($1) ORDER BY id");
-        let found = sqlx::query(AssertSqlSafe(sql))
-            .bind(&ids)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
-        let entities = found.iter().map(rows::entity).collect::<Result<_>>()?;
-        tx.commit().await.map_err(db)?;
-        Ok(GraphNeighborhood {
-            root,
-            entities,
-            edges,
-        })
     }
 
     async fn list_blocks(&self, ctx: &RequestContext, agent_id: &str) -> Result<Vec<Block>> {
@@ -1203,16 +1271,29 @@ impl MemoryStore for PgStore {
         insights::search_insights_text(self, ctx, scopes, query, limit).await
     }
 
+    /// Records the use of a person's key at most every 5 minutes, for their list of devices.
     async fn find_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>> {
         let sql = format!(
-            "SELECT {API_KEY_COLS} FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL"
+            "SELECT {API_KEY_COLS}, user_id IS NOT NULL AND \
+                 (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes') AS stale \
+             FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL"
         );
         let row = sqlx::query(AssertSqlSafe(sql))
             .bind(key_hash)
             .fetch_optional(&self.pool)
             .await
             .map_err(db)?;
-        row.as_ref().map(rows::api_key).transpose()
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        if row.try_get("stale").map_err(db)? {
+            sqlx::query("UPDATE api_keys SET last_used_at = now() WHERE key_hash = $1")
+                .bind(key_hash)
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+        }
+        rows::api_key(&row).map(Some)
     }
 
     async fn create_api_key(

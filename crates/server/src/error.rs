@@ -52,6 +52,14 @@ impl ApiError {
         )
     }
 
+    /// For a browser: `message` says what to do, not which token was missing.
+    pub fn signed_out(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            ..Self::unauthorized()
+        }
+    }
+
     pub fn rate_limited(retry_after_secs: u64) -> Self {
         Self {
             retry_after_secs: Some(retry_after_secs),
@@ -61,6 +69,26 @@ impl ApiError {
                 "rate limit exceeded for this key",
             )
         }
+    }
+
+    /// The requests of a person over all their computers and browsers.
+    pub fn person_busy(retry_after_secs: u64) -> Self {
+        Self {
+            message: "too many requests of your account at once, try again in a moment".to_owned(),
+            ..Self::rate_limited(retry_after_secs)
+        }
+    }
+
+    pub fn memory_full(max_megabytes: i64) -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "memory_full",
+            format!(
+                "this memory is full ({max_megabytes} MB), so nothing was saved. Reading, download \
+                 and deleting still work. `memoryos page delete` makes room, and so does purging \
+                 sources, or ask who runs this server for more"
+            ),
+        )
     }
 
     pub fn too_many_failed_tokens(retry_after_secs: u64) -> Self {

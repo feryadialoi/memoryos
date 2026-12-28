@@ -19,13 +19,14 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
-use crate::data::{self, Vocab, HUB_SCOPE, HUB_TENANT};
+use crate::data::{self, Vocab, HUB_SCOPE, HUB_TENANT, PERSON_SCOPE};
 use crate::seed::{database_url, timeline_end};
 
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const SAMPLED_FACTS: i64 = 300;
 const WARM_OPS: usize = 30;
+const EXACT_QUERIES: usize = 100;
 
 pub struct Options {
     pub admin_url: String,
@@ -68,6 +69,8 @@ struct Query {
     vector: Vec<f32>,
     /// For `Op::Neighbors`.
     root: Option<Uuid>,
+    /// Asked in this tenant and not in the scenario's.
+    tenant: Option<String>,
 }
 
 struct Scenario {
@@ -88,6 +91,17 @@ struct Sample {
     vector: Vec<f32>,
 }
 
+async fn sample_person(pool: &PgPool, tenant: &str) -> Res<Vec<Sample>> {
+    let rows = sqlx::query(
+        "SELECT statement, embedding::text AS vector FROM facts \
+         WHERE tenant = $1 AND status = 'active' AND valid_to IS NULL ORDER BY md5(id::text) LIMIT 3",
+    )
+    .bind(tenant)
+    .fetch_all(pool)
+    .await?;
+    samples_of(rows, tenant)
+}
+
 async fn sample_scope(pool: &PgPool, scope: &str, count: i64) -> Res<Vec<Sample>> {
     let rows = sqlx::query(
         "SELECT statement, embedding::text AS vector FROM facts \
@@ -97,6 +111,10 @@ async fn sample_scope(pool: &PgPool, scope: &str, count: i64) -> Res<Vec<Sample>
     .bind(count)
     .fetch_all(pool)
     .await?;
+    samples_of(rows, scope)
+}
+
+fn samples_of(rows: Vec<sqlx::postgres::PgRow>, place: &str) -> Res<Vec<Sample>> {
     let mut samples = Vec::new();
     for row in rows {
         let text: String = row.try_get("vector")?;
@@ -111,7 +129,7 @@ async fn sample_scope(pool: &PgPool, scope: &str, count: i64) -> Res<Vec<Sample>
         });
     }
     if samples.is_empty() {
-        return Err(format!("no facts in {scope}").into());
+        return Err(format!("no facts in {place}").into());
     }
     Ok(samples)
 }
@@ -159,6 +177,7 @@ fn queries(class: &str, samples: &[Sample], vocab: &Vocab, rng: &mut SmallRng) -
                 text,
                 vector: query_vector(sample, rng),
                 root: None,
+                tenant: None,
             }
         })
         .collect()
@@ -374,6 +393,7 @@ async fn scenarios(pool: &PgPool, shape: &str) -> Res<Vec<Scenario>> {
                 text: String::new(),
                 vector: Vec::new(),
                 root: Some(hub),
+                tenant: None,
             }];
             list.push(scenario(
                 "c-hub neighbors depth 1",
@@ -417,6 +437,45 @@ async fn scenarios(pool: &PgPool, shape: &str) -> Res<Vec<Scenario>> {
                 false,
             )?);
         }
+        "d" => {
+            let people: Vec<String> = sqlx::query_scalar(
+                "SELECT tenant FROM facts GROUP BY tenant ORDER BY md5(tenant) LIMIT 300",
+            )
+            .fetch_all(pool)
+            .await?;
+            for class in ["rare", "common1", "natural"] {
+                let mut set = Vec::new();
+                for person in &people {
+                    let samples = sample_person(pool, person).await?;
+                    let mut one = queries(class, &samples, &vocab, &mut rng);
+                    one.truncate(1);
+                    one.iter_mut().for_each(|query| query.tenant = Some(person.clone()));
+                    set.append(&mut one);
+                }
+                list.push(scenario(
+                    &format!("d-people recall {class}"),
+                    Op::Recall,
+                    "",
+                    &[PERSON_SCOPE],
+                    set.clone(),
+                    None,
+                    None,
+                    true,
+                )?);
+                if class == "natural" {
+                    list.push(scenario(
+                        "d-people vector-only",
+                        Op::Vector,
+                        "",
+                        &[PERSON_SCOPE],
+                        set,
+                        None,
+                        None,
+                        true,
+                    )?);
+                }
+            }
+        }
         other => return Err(format!("unknown shape {other}").into()),
     }
     Ok(list)
@@ -454,17 +513,55 @@ struct Outcome {
     empty: usize,
 }
 
+fn context(tenant: &str) -> RequestContext {
+    RequestContext {
+        tenant: tenant.to_owned(),
+        actor: "loadtest".into(),
+    }
+}
+
+/// How many of the 10 nearest facts an exact scan finds are among the first 10 of the search.
+async fn compare_with_exact(pool: &PgPool, store: &PgStore, queries: &[Query]) -> Res<()> {
+    let scopes = [PERSON_SCOPE.parse::<Scope>()?];
+    let (mut found, mut wanted, mut worst) = (0, 0, 10);
+    let mut conn = pool.acquire().await?;
+    sqlx::query("SET enable_indexscan = off").execute(&mut *conn).await?;
+    for query in queries.iter().take(EXACT_QUERIES) {
+        let tenant = query.tenant.as_deref().ok_or("a query without a person")?;
+        let vector: Vec<String> = query.vector.iter().map(f32::to_string).collect();
+        let exact: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM facts WHERE tenant = $1 AND status = 'active' AND invalidated_at IS NULL \
+             AND valid_to IS NULL ORDER BY embedding <=> $2::vector LIMIT 10",
+        )
+        .bind(tenant)
+        .bind(format!("[{}]", vector.join(",")))
+        .fetch_all(&mut *conn)
+        .await?;
+        let filter = FactFilter::default();
+        let got = store
+            .search_facts_vector(&context(tenant), &scopes, &query.vector, &filter, 50)
+            .await?;
+        let same = got.iter().take(10).filter(|hit| exact.contains(&hit.fact.id)).count();
+        found += same;
+        wanted += exact.len();
+        worst = worst.min(same);
+    }
+    println!(
+        "\nvector search against exact, top 10: {:.3} over {} people, worst {worst} of 10",
+        found as f64 / wanted as f64,
+        queries.len().min(EXACT_QUERIES),
+    );
+    Ok(())
+}
+
 async fn run_once(
     retriever: &Retriever,
     store: &PgStore,
     scenario: &Scenario,
     index: usize,
 ) -> CoreResult<usize> {
-    let ctx = RequestContext {
-        tenant: scenario.tenant.clone(),
-        actor: "loadtest".into(),
-    };
     let query = &scenario.queries[index % scenario.queries.len()];
+    let ctx = context(query.tenant.as_ref().unwrap_or(&scenario.tenant));
     let filter = FactFilter {
         as_of: scenario.as_of,
         known_at: scenario.known_at,
@@ -477,6 +574,8 @@ async fn run_once(
                 limit: 10,
                 as_of: scenario.as_of,
                 known_at: scenario.known_at,
+                page_limit: 0,
+                insight_limit: 0,
             };
             Ok(retriever.recall(&ctx, request).await?.facts.len())
         }
@@ -566,6 +665,10 @@ pub async fn run(options: &Options) -> Res<()> {
     let list = scenarios(&sampler, &options.shape).await?;
 
     let store = Arc::new(PgStore::connect(&url, options.pool).await?);
+    if options.shape == "d" {
+        let asked = list.iter().find(|item| item.op == Op::Vector).ok_or("no vector scenario")?;
+        compare_with_exact(&sampler, &store, &asked.queries).await?;
+    }
     let mut rng = SmallRng::seed_from_u64(11);
     let mut lines = Vec::new();
     println!("| label | scenario | concurrency | n | p50 ms | p95 ms | p99 ms | max ms | errors | empty |");

@@ -9,8 +9,8 @@ use std::collections::HashMap;
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const USAGE: &str = "usage:
-  memoryos-loadtest seed --db NAME --shape a|b|c [--facts N] [--seed N] [--maintenance-work-mem 2400MB]
-  memoryos-loadtest measure --db NAME --shape a|b|c --label TEXT [--ops N] [--seconds N] [--pool N]
+  memoryos-loadtest seed --db NAME --shape a|b|c|d [--facts N] [--seed N] [--maintenance-work-mem 2400MB]
+  memoryos-loadtest measure --db NAME --shape a|b|c|d --label TEXT [--ops N] [--seconds N] [--pool N]
                             [--concurrency 1,8,32] [--only TEXT] [--out FILE]
 Both take --url postgres://postgres:loadtest@127.0.0.1:55432/postgres";
 

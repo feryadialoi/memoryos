@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use axum::extract::{MatchedPath, Request, State};
+use axum::http::header::STRICT_TRANSPORT_SECURITY;
 use axum::http::{HeaderName, HeaderValue, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -13,6 +14,8 @@ use crate::app::AppState;
 use crate::error::ApiError;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
+/// A year. Sent only when the public address is https.
+const HTTPS_ONLY: HeaderValue = HeaderValue::from_static("max-age=31536000");
 const MAX_REQUEST_ID_CHARS: usize = 128;
 const UNMATCHED_ROUTE: &str = "unmatched";
 
@@ -48,6 +51,11 @@ pub async fn observe(State(state): State<AppState>, request: Request, next: Next
     });
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response.headers_mut().insert(REQUEST_ID, value);
+    }
+    if state.accounts.as_ref().is_some_and(|web| web.secure) {
+        response
+            .headers_mut()
+            .insert(STRICT_TRANSPORT_SECURITY, HTTPS_ONLY);
     }
     response
 }

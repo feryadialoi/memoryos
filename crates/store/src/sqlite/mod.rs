@@ -8,15 +8,17 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use memoryos_core::{
-    Error, Fact, FactListState, FactView, RequestContext, Result, Scope, ScopeSummary, Trust,
-    EMBEDDING_DIMS,
+    Error, Fact, FactListState, FactView, FactsAbout, RequestContext, Result, Scope, ScopeSummary,
+    Trust, EMBEDDING_DIMS,
 };
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{AssertSqlSafe, Row, Sqlite, SqlitePool, Transaction};
 use uuid::Uuid;
 
+mod export;
 mod facts;
 mod insights;
+mod links;
 mod pages;
 mod reflect;
 mod rows;
@@ -214,6 +216,7 @@ impl SqliteStore {
         ctx: &RequestContext,
         scope: &Scope,
         state: FactListState,
+        about: Option<FactsAbout>,
         limit: i64,
         before: Option<Uuid>,
     ) -> Result<Vec<FactView>> {
@@ -224,6 +227,13 @@ impl SqliteStore {
             FactListState::Past => format!("f.status = 'active' AND NOT ({})", rows::visible(5, 5)),
             FactListState::All => "f.status = 'active'".to_owned(),
         };
+        let mentions = |n: u8| {
+            format!(
+                "EXISTS (SELECT 1 FROM fact_mentions m \
+                     WHERE m.tenant = f.tenant AND m.fact_id = f.id AND m.entity_id = ?{n})"
+            )
+        };
+        let (mentions_entity, mentions_other) = (mentions(6), mentions(7));
         let sql = format!(
             "SELECT {FACT_COLS}, s.name AS subject_name, s.kind AS subject_kind, \
                  o.name AS object_name, o.kind AS object_kind \
@@ -231,6 +241,10 @@ impl SqliteStore {
              JOIN entities s ON s.tenant = f.tenant AND s.id = f.subject_id \
              LEFT JOIN entities o ON o.tenant = f.tenant AND o.id = f.object_id \
              WHERE f.tenant = ?1 AND f.scope = ?2 AND (?3 IS NULL OR f.id < ?3) AND {filter} \
+                 AND (?6 IS NULL OR (?7 IS NULL AND (f.subject_id = ?6 \
+                         OR f.object_id = ?6 OR {mentions_entity})) \
+                     OR (f.subject_id = ?6 AND (f.object_id = ?7 OR {mentions_other})) \
+                     OR (f.subject_id = ?7 AND (f.object_id = ?6 OR {mentions_entity}))) \
              ORDER BY f.id DESC LIMIT ?4"
         );
         let mut tx = self.tenant_tx(ctx).await?;
@@ -240,6 +254,8 @@ impl SqliteStore {
             .bind(before.map(|id| id.to_string()))
             .bind(limit)
             .bind(now)
+            .bind(about.map(|about| about.entity.to_string()))
+            .bind(about.and_then(|about| about.other).map(|id| id.to_string()))
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;

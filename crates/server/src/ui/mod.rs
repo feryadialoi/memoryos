@@ -35,7 +35,7 @@ use uuid::Uuid;
 use crate::auth::generate_token;
 
 const DEFAULT_PORT: u16 = 7878;
-const TOKEN_HEADER: &str = "x-memoryos-ui";
+pub(crate) const TOKEN_HEADER: &str = "x-memoryos-ui";
 const MAX_BODY: usize = 1024 * 1024;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// `style-src 'unsafe-inline'` is for Mermaid, which styles the SVG it draws inline. Scripts stay
@@ -46,6 +46,7 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const APP_JS: &str = include_str!("assets/app.js");
+const ACCOUNT_JS: &str = include_str!("assets/account.js");
 const MARKDOWN_JS: &str = include_str!("assets/markdown.js");
 /// Mermaid 11.4.1 (MIT, `assets/vendor/mermaid.LICENSE`), loaded only when a page has a diagram.
 const MERMAID_JS: &str = include_str!("assets/vendor/mermaid.min.js");
@@ -98,32 +99,33 @@ fn digest(text: &str) -> [u8; 32] {
 }
 
 pub fn router(state: UiState) -> Router {
-    Router::new()
-        .route("/", get(|| asset(INDEX_HTML, "text/html; charset=utf-8")))
-        .route(
-            "/app.js",
-            get(|| asset(APP_JS, "text/javascript; charset=utf-8")),
-        )
-        .route(
-            "/markdown.js",
-            get(|| asset(MARKDOWN_JS, "text/javascript; charset=utf-8")),
-        )
-        .route(
-            "/vendor/mermaid.min.js",
-            get(|| asset(MERMAID_JS, "text/javascript; charset=utf-8")),
-        )
-        .route(
-            "/vendor/d3-force.min.js",
-            get(|| asset(D3_FORCE_JS, "text/javascript; charset=utf-8")),
-        )
-        .route(
-            "/style.css",
-            get(|| asset(STYLE_CSS, "text/css; charset=utf-8")),
-        )
+    assets(INDEX_HTML.to_owned())
         .route("/api/{*target}", any(forward))
         .route("/local/edit", post(start_edit).get(edit_status))
         .layer(middleware::from_fn_with_state(state.clone(), check_host))
         .with_state(state)
+}
+
+/// The page for a server with accounts. `app.js` reads the mark and signs in instead of asking for
+/// a token.
+pub(crate) fn cloud_index() -> String {
+    INDEX_HTML.replacen("<html lang=\"en\">", "<html lang=\"en\" data-cloud>", 1)
+}
+
+/// The page and its files, around the given `index.html`.
+pub(crate) fn assets<S: Clone + Send + Sync + 'static>(index: String) -> Router<S> {
+    const JS: &str = "text/javascript; charset=utf-8";
+    Router::new()
+        .route("/", get(|| asset(index, "text/html; charset=utf-8")))
+        .route("/app.js", get(|| asset(APP_JS, JS)))
+        .route("/account.js", get(|| asset(ACCOUNT_JS, JS)))
+        .route("/markdown.js", get(|| asset(MARKDOWN_JS, JS)))
+        .route("/vendor/mermaid.min.js", get(|| asset(MERMAID_JS, JS)))
+        .route("/vendor/d3-force.min.js", get(|| asset(D3_FORCE_JS, JS)))
+        .route(
+            "/style.css",
+            get(|| asset(STYLE_CSS, "text/css; charset=utf-8")),
+        )
 }
 
 /// Runs until Ctrl+C. Only a failure to reach the server is left for the page to show.
@@ -139,7 +141,7 @@ pub async fn run(port: Option<u16>, open: bool) -> Result<(), String> {
     println!("MemoryOS is open at {address}");
     println!("Press Ctrl+C to stop.");
     if open {
-        open_browser(&address);
+        memoryos_hooks::open_browser(&address);
     }
     let shutdown = CancellationToken::new();
     tokio::spawn(crate::cli::cancel_on_signal(shutdown.clone()));
@@ -161,26 +163,7 @@ async fn bind(port: Option<u16>) -> Result<TcpListener, String> {
     }
 }
 
-/// Best effort: the address is already printed, so a machine with no browser loses nothing.
-fn open_browser(address: &str) {
-    let (program, args): (&str, Vec<&str>) = if cfg!(target_os = "macos") {
-        ("open", vec![address])
-    } else if cfg!(target_os = "windows") {
-        ("rundll32", vec!["url.dll,FileProtocolHandler", address])
-    } else {
-        ("xdg-open", vec![address])
-    };
-    let spawned = std::process::Command::new(program)
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if spawned.is_err() {
-        println!("Could not open a browser. Open the address above yourself.");
-    }
-}
-
-async fn asset(body: &'static str, content_type: &'static str) -> Response {
+async fn asset(body: impl IntoResponse, content_type: &'static str) -> Response {
     let mut response = body.into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -340,6 +323,7 @@ pub(crate) fn upstream_path(method: &Method, target: &str) -> Option<String> {
         ("GET", ["status"]) => Some("/readyz".to_owned()),
         ("GET", ["scopes"]) => Some("/v1/scopes".to_owned()),
         ("GET", ["facts"]) => Some("/v1/facts".to_owned()),
+        ("GET", ["graph"]) => Some("/v1/graph".to_owned()),
         ("GET", ["quarantine"]) => Some("/v1/quarantine".to_owned()),
         ("POST", ["recall"]) => Some("/v1/recall".to_owned()),
         ("GET", ["facts", fact]) if id(fact) => Some(format!("/v1/facts/{fact}")),
@@ -488,7 +472,7 @@ fn not_allowed() -> Response {
 
 /// `None` for invalid encoding. A `/` that was encoded becomes a separator, so it cannot hide a
 /// path inside one segment.
-fn percent_decoded(path: &str) -> Option<String> {
+pub(crate) fn percent_decoded(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -505,6 +489,18 @@ fn percent_decoded(path: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Everything but unreserved characters encoded, for a value inside a query string.
+pub(crate) fn percent_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                char::from(byte).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,6 +515,7 @@ mod tests {
     fn the_page_reaches_its_reads_and_review_only() {
         assert!(allowed(Method::GET, "scopes"));
         assert!(allowed(Method::GET, "facts"));
+        assert!(allowed(Method::GET, "graph"));
         assert!(allowed(Method::GET, &format!("facts/{ID}/history")));
         assert!(allowed(Method::POST, "recall"));
         assert!(allowed(Method::POST, &format!("quarantine/{ID}/approve")));

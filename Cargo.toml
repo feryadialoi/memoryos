@@ -16,6 +16,7 @@ memoryos-ingest = { path = "crates/ingest" }
 memoryos-retrieve = { path = "crates/retrieve" }
 memoryos-sdk = { path = "crates/sdk" }
 memoryos-hooks = { path = "crates/hooks" }
+memoryos-accounts = { path = "crates/accounts" }
 
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }

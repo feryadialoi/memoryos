@@ -124,6 +124,11 @@ old image. **Not run** across a real schema change, since only one migration exi
 
 ## Backup and restore
 
+`deploy/backup.sh` does both halves for the Compose file of this repository: without an argument it
+writes a dump to `~/backups/memoryos` and keeps the newest 14, and `deploy/backup.sh check` restores the
+newest one into a throwaway container and prints its row counts. The rest of this section is the same by
+hand.
+
 The model cache needs no backup. It downloads again. `deploy/.env` is not in the database, so keep it
 safely. API keys are in the database as hashes, and existing tokens keep working after a restore.
 
@@ -236,6 +241,50 @@ dc exec -T memoryos memoryos key revoke <id>
 ```
 
 Revoking takes effect on the next request: the drill went from 200 to 401 without a restart.
+
+## Accounts
+
+Google sign-in is off until these are set, for Compose in its `.env`:
+
+```bash
+MEMORYOS_PUBLIC_URL=https://memory.example      # the address people open, behind your https proxy
+MEMORYOS_GOOGLE_CLIENT_ID=...
+MEMORYOS_GOOGLE_CLIENT_SECRET=...
+MEMORYOS_SIGNUP=closed                          # or open: anyone with a Google account
+MEMORYOS_SIGNUP_EMAILS=you@example.com          # who may always create an account
+MEMORYOS_SIGNUP_PER_DAY=50                      # new accounts in 24 hours while open
+MEMORYOS_MEMORY_MAX_MB=100                      # size of one memory, a person's or a team's
+MEMORYOS_PERSON_RPS=30                          # requests a second of one person
+MEMORYOS_PERSON_PARALLEL=4                      # of those that need a model, at once
+```
+
+In the Google Cloud console, create an OAuth client of type "Web application" with the redirect URI
+`<public URL>/auth/google/callback`. Publish the consent screen, or only its test users can sign in.
+
+- Someone cannot sign in: the server logs `sign-in failed` with the reason. The page says only whether
+  sign-up is closed, the email is unverified, the attempt expired, or it failed.
+- Behind a proxy, set `MEMORYOS_CLIENT_IP_HEADER` to the header in which it names the client, or all
+  people share one budget for wrong keys and sign-ins.
+- Close sign-up in one step: set `MEMORYOS_SIGNUP=closed` and restart. Accounts that exist keep working.
+- Before opening sign-up, compare the free disk with the worst case: new accounts a day times the size of
+  a memory, and a person can also own 5 teams. With the defaults that is up to 5 GB a day for the
+  accounts alone. On a small disk start with a lower `MEMORYOS_SIGNUP_PER_DAY`.
+- `memory_full` in an answer: that memory reached `MEMORYOS_MEMORY_MAX_MB`. Its owner deletes something,
+  or you raise the number and restart. The account page shows how much is used.
+- Sign one person out everywhere and disconnect their computers:
+
+```sql
+DELETE FROM browser_sessions WHERE user_id = '<id>';
+UPDATE api_keys SET revoked_at = now() WHERE user_id = '<id>' AND revoked_at IS NULL;
+```
+
+Roll back migration 0009 only while there is no team: drop `team_invites`, `team_members` and `teams`, in
+that order, and delete its row in `_sqlx_migrations`. Do this before rolling back 0008.
+
+Roll back migration 0008 only while nobody has an account: drop `cli_login_codes`, `oauth_states`,
+`browser_sessions`, the three new columns of `api_keys`, `external_identities` and `users`, in that
+order, run `ALTER TABLE audit_events FORCE ROW LEVEL SECURITY`, and delete its row in
+`_sqlx_migrations`.
 
 ## Monitoring
 

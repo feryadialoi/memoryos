@@ -16,6 +16,7 @@ mod host;
 mod insight;
 mod install;
 mod knowledge;
+mod login;
 mod mcp;
 mod outbox;
 mod page;
@@ -33,9 +34,11 @@ use uuid::Uuid;
 
 pub use insight::InsightCommand;
 pub use install::Agent;
+pub use login::{account_url, logged_in, open_browser, Login};
 pub use page::PageCommand;
 pub use reflect::{ReflectArgs, Schedule};
 pub use setup::Reranker;
+pub use setup::LOCAL_TENANT;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -85,6 +88,23 @@ pub enum Command {
     /// Agent hooks and their installer.
     #[command(subcommand)]
     Hook(HookCommand),
+    /// Connect this computer to a MemoryOS server you sign in to with Google. Opens the browser.
+    Login {
+        /// The server's address. Default: https://memoryos.feryadi.dev
+        url: Option<String>,
+        /// Also add the hooks and the MCP server to this agent, for every project.
+        #[arg(long, value_enum)]
+        agent: Option<Agent>,
+        /// Print the address instead of opening the browser.
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// Disconnect this computer from that server and return to the connection it had before.
+    Logout {
+        /// Forget the keys here even when the server cannot be told to revoke them.
+        #[arg(long)]
+        force: bool,
+    },
     /// Start MemoryOS in Docker and connect an agent to it. Safe to run again.
     Setup(SetupArgs),
     /// Remove what the installer added: every agent's global hooks and MCP, the nightly reflect,
@@ -276,6 +296,12 @@ pub fn run(command: Command) -> Result<(), String> {
             hook::run_capture(args.agent);
             Ok(())
         }
+        Command::Login {
+            url,
+            agent,
+            no_open,
+        } => login::login(url.as_deref(), agent, !no_open),
+        Command::Logout { force } => login::logout(force),
         Command::Setup(args) => setup::run(&args),
         Command::Uninstall(args) => setup::run_uninstall_all(&args),
         Command::Mcp => mcp::run(),

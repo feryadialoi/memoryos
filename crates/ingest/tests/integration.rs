@@ -1848,7 +1848,7 @@ async fn text_hits(w: &World, scope: &Scope, query: &str) -> Vec<Uuid> {
 
 async fn listed(w: &World, scope: &Scope, state: memoryos_core::FactListState) -> Vec<Uuid> {
     w.store
-        .list_facts(&ctx(), scope, state, 50, None)
+        .list_facts(&ctx(), scope, state, None, 50, None)
         .await
         .expect("list")
         .into_iter()
@@ -2217,4 +2217,30 @@ async fn an_expired_value_or_a_turned_off_list_closes_nothing() {
     assert_eq!(coffee.superseded, Some(tea.id));
     let (medan, _) = commit_fact(&custom, &ctx(), &scope, lives_in("Medan")).await;
     assert_eq!(medan.superseded, None);
+}
+
+// spec: graph-links.R-008 graph-links.AC-008
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_name_in_one_kind_family_is_one_entity() {
+    let w = world().await;
+    let scope = Scope::agent("a1");
+    let mut subjects = Vec::new();
+    for (statement, name, kind) in [
+        ("Rex is a terminal", "Rex", "project"),
+        ("Rex splits panes", "rex", "tool"),
+        ("Rex likes long walks", "Rex", "person"),
+    ] {
+        let mut fact = add_fact(statement, name);
+        fact.subject.kind = kind.into();
+        let request = commit_request(&scope, statement, vec![fact]);
+        let response = w
+            .host
+            .commit(&ctx(), request, Trust::Agent)
+            .await
+            .expect("commit");
+        let stored = w.store.get_fact(&ctx(), response.facts[0].id).await;
+        subjects.push(stored.expect("fact").subject_id);
+    }
+    assert_eq!(subjects[0], subjects[1], "a tool and a project are one Rex");
+    assert_ne!(subjects[0], subjects[2], "a person is another");
 }

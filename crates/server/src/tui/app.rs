@@ -65,6 +65,8 @@ pub enum Effect {
     LoadScopes,
     LoadTab,
     Recall(String),
+    /// The facts of a node on Map.
+    OpenEntity(Uuid),
     Open(Uuid),
     Decide(Uuid, Decision),
 }
@@ -96,8 +98,8 @@ pub struct App {
     pub review: Vec<Fact>,
     pub answers: Vec<ScoredFact>,
     pub map: Option<Graph>,
-    /// On Map, the selected node's facts are listed to choose one to open.
-    entity: bool,
+    /// On Map, the selected node's facts while they are listed to choose one to open.
+    entity: Option<Vec<FactView>>,
     question: String,
     selected: usize,
     /// Text being typed after `/`: a question on Ask, a filter elsewhere.
@@ -161,6 +163,11 @@ impl App {
     pub fn open(&mut self, detail: Detail) {
         self.detail = Some(detail);
         self.detail_scroll = 0;
+    }
+
+    pub fn open_entity(&mut self, facts: Vec<FactView>) {
+        self.entity = Some(facts);
+        self.selected = 0;
     }
 
     pub fn say(&mut self, message: impl Into<String>) {
@@ -261,9 +268,9 @@ impl App {
 
     /// Keys only Map has. `None` leaves the key to the keys every view has.
     fn map_key(&mut self, code: KeyCode) -> Option<Effect> {
-        if self.entity {
+        if self.entity.is_some() {
             match code {
-                KeyCode::Esc | KeyCode::Char('q') => self.entity = false,
+                KeyCode::Esc | KeyCode::Char('q') => self.entity = None,
                 KeyCode::Down | KeyCode::Char('j') => {
                     let last = self.rows().len().saturating_sub(1);
                     self.selected = (self.selected + 1).min(last);
@@ -283,12 +290,7 @@ impl App {
             KeyCode::Char('+' | '=') => map.zoom_in(),
             KeyCode::Char('-') => map.zoom_out(),
             KeyCode::Char('0') => map.fit(),
-            KeyCode::Enter => {
-                if map.selected().is_some_and(|node| !node.facts.is_empty()) {
-                    self.entity = true;
-                    self.selected = 0;
-                }
-            }
+            KeyCode::Enter => return map.selected().map(|node| Effect::OpenEntity(node.id)),
             _ => return None,
         }
         Some(Effect::None)
@@ -296,7 +298,7 @@ impl App {
 
     fn switch(&mut self, tab: Tab) -> Effect {
         self.tab = TabState(tab);
-        self.entity = false;
+        self.entity = None;
         self.selected = 0;
         self.filter.clear();
         if tab == Tab::Ask {
@@ -312,7 +314,7 @@ impl App {
         }
         self.scope = (self.scope + step) % self.scopes.len();
         self.selected = 0;
-        self.entity = false;
+        self.entity = None;
         self.answers.clear();
         self.question.clear();
         Effect::LoadTab
@@ -382,21 +384,16 @@ impl App {
                     rank: Some(rank + 1),
                 })
                 .collect(),
-            Tab::Map => {
-                let Some(map) = &self.map else {
-                    return Vec::new();
-                };
-                map.selected().map_or_else(Vec::new, |node| {
-                    node.facts
-                        .iter()
-                        .map(|at| Row {
-                            fact: &map.facts[*at].fact,
-                            subject: None,
-                            rank: None,
-                        })
-                        .collect()
+            Tab::Map => self
+                .entity
+                .iter()
+                .flatten()
+                .map(|view| Row {
+                    fact: &view.fact,
+                    subject: None,
+                    rank: None,
                 })
-            }
+                .collect(),
         }
     }
 
@@ -419,7 +416,7 @@ impl App {
                 ),
                 None => self.draw_list(frame, body, &[]),
             }
-            if self.entity {
+            if self.entity.is_some() {
                 self.draw_entity(frame, &rows);
             }
         } else if body.width >= PREVIEW_MIN_WIDTH && !rows.is_empty() {
@@ -631,7 +628,7 @@ impl App {
             ))
         } else if self.detail.is_some() {
             hints(&[("↑↓", "scroll"), ("Esc", "close")])
-        } else if self.entity {
+        } else if self.entity.is_some() {
             hints(&[
                 ("↑↓", "move"),
                 ("Enter", "open"),
@@ -1133,7 +1130,12 @@ mod tests {
         press(&mut app, KeyCode::Char('/'));
         typed(&mut app, "ada");
         press(&mut app, KeyCode::Enter);
-        assert_eq!(press(&mut app, KeyCode::Enter), Effect::None);
+        let ada = app.map.as_ref().and_then(Graph::selected).expect("node").id;
+        assert_eq!(press(&mut app, KeyCode::Enter), Effect::OpenEntity(ada));
+        app.open_entity(vec![
+            view("Ada works on MemoryOS", "Ada"),
+            view("Ada lives in Bandung", "Ada"),
+        ]);
         assert!(screen(&app, 140).contains("Ada · person"));
         press(&mut app, KeyCode::Down);
         let second = app.rows()[1].fact.id;

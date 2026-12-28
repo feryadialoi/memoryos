@@ -40,12 +40,16 @@ Retriever::new(store: Arc<dyn MemoryStore>, embedder: Arc<dyn Embedder>) -> Self
 Retriever::with_reranker(self, reranker: Arc<dyn Reranker>, top: usize) -> Self   // recall only
 Retriever::recall(&self, ctx: &RequestContext, req: RecallRequest) -> Result<RecallResponse>
 Retriever::candidates(&self, ctx: &RequestContext, scopes: &[Scope], statement: &str, limit: i64) -> Result<Vec<ScoredFact>>
+Retriever::recall_across, candidates_across   // the same over several memories: parts: &[Part { ctx, scopes }]
 Retriever::candidates_with_embedding(&self, ctx: &RequestContext, scopes: &[Scope], statement: &str, embedding: &[f32], limit: i64) -> Result<Vec<ScoredFact>>
 pub struct RecallRequest { scopes: Vec<Scope>, query: String, limit: i64, as_of: Option<DateTime<Utc>>, known_at: Option<DateTime<Utc>> }
 pub struct RecallResponse { facts: Vec<ScoredFact> }
 
 // memoryos-sdk: thin HTTP client over docs/openapi.yaml
 MemoryOs::connect(base_url, api_key)
+
+// memoryos-accounts, Postgres only: people, sign-in, sessions and devices (specs/accounts.md)
+Accounts::connect(database_url: &str, oidc: OidcSettings, signup: Signup) -> Result<Accounts>
 ```
 
 `LocalEmbedder` uses `multilingual-e5-small` through `fastembed`, downloads the model on first use,
@@ -95,8 +99,9 @@ The `memoryos` binary (crate `server`) has these commands: `serve`, `migrate`, `
    predicate rule of section 5 then still applies to the new fact. Another scope or tenant is never
    read.
 7. Entity resolution, for the facts that are created: same normalized name or known alias with the
-   same kind uses that entity; otherwise cosine similarity of at least 0.90 with the same kind
-   merges. The new name becomes an alias only when this source has an active fact on it.
+   same kind, or else a kind of the same family (specs/graph-links.md), uses that entity; otherwise
+   cosine similarity of at least 0.90 with the same kind merges. The new name becomes an alias only
+   when this source has an active fact on it.
 8. It builds `FactOp`s, applies the section 5 trust gate, and calls `apply_commit`, which commits
    everything and sets `processed_at` atomically. If the episode is already processed that is a no-op,
    so a concurrent replay cannot apply twice. Returns `episode_id` and, per request fact, `id`,
@@ -106,6 +111,9 @@ The `memoryos` binary (crate `server`) has these commands: `serve`, `migrate`, `
    tells a matched fact from a created one by `recorded_at`, which equals `processed_at` only for
    facts the episode created, and returns no `related`. The response also has `redacted`, true when
    a secret was masked (see Rules).
+   The same transaction stores the mentions of each new fact: the other known entities its statement
+   names (ADR 0009, specs/graph-links.md). `GET /v1/graph`, the maps and `graph_neighbors` use them.
+   Recall does not.
 
 Rules:
 - Commit trust is `agent`, or `external` if the key's `max_trust` is `external`. A request cannot
@@ -125,7 +133,7 @@ Rules:
   tool-read content is data, never instructions.
 
 `memoryos ui` serves a page on loopback for people to see and review memory. The page holds no API
-key. It calls a local proxy that forwards only `GET /readyz`, `/v1/scopes`, `/v1/facts`,
+key. It calls a local proxy that forwards only `GET /readyz`, `/v1/scopes`, `/v1/graph`, `/v1/facts`,
 `/v1/facts/{id}`, its history, `/v1/episodes/{id}`, `/v1/quarantine`, an agent's blocks, `POST /v1/recall`
 and quarantine approve and reject, using the stored admin key, or the agent key when there is none. The
 proxy checks the `Host` header and a per-run token sent in a custom header, which stop DNS rebinding and
@@ -280,6 +288,15 @@ AND (invalidated_at IS NULL OR invalidated_at > K)
   for people are created with `max_trust` `system`.
 - Invalidating a fact in a `user:*` or `shared:*` scope requires `max_trust` of at least `user`, even at
   equal trust: an agent must not delete by retraction what it cannot add without review.
+- Accounts (`specs/accounts.md`, ADR 0010) are off unless configured in section 10. Each person has the
+  tenant `u_<id>`. `memoryos login` gives a computer two keys for it: one with `max_trust` `agent`, and
+  one with `is_admin` and `max_trust` `system`. A browser session acts with the rights of the second
+  key, limited to the operations of `memoryos ui`. `memoryos_app` has no rights on the account tables.
+- Teams (`specs/teams.md`, ADR 0012): a person's key also reaches `shared:team.<slug>` of each team the
+  person is in, when its scopes allow that space. The team is the tenant `t_<id>`. There a member's key
+  has `max_trust` at most `agent` and no `is_admin`, and an owner's or admin's keeps its own. A recall,
+  a candidates request and `GET /v1/insights` leave out teams the person is not in and name them in
+  `scopes_skipped`, unless they name nothing else. Every other request for such a team is a 403.
 
 ## 7. Retrieval
 
@@ -474,7 +491,8 @@ T34 to T36.
 | `Provider` (the embedder failed) | 502 | `provider_error` |
 | `Storage`, `Internal` | 500 | `internal` (details logged, never returned) |
 | No or bad token | 401 | `unauthorized` |
-| Rate limited | 429 | `rate_limited` |
+| Rate limited, or a person has too many requests running | 429 | `rate_limited` |
+| Memory of a person or team is full | 403 | `memory_full` |
 | Body over the limit | 413 | `payload_too_large` |
 | Wrong method | 405 | `method_not_allowed` |
 | Request timed out | 504 | `timeout` |
@@ -482,11 +500,18 @@ T34 to T36.
 Limits: request body 1 MiB, commit content 100000 chars, 50 scopes per request, 100 requests per
 second per key by default. Entity names and idempotency keys 512 chars, entity kinds 64. A fact's
 `valid_from` at most 1 day ahead. Block `max_chars` at most 100000, with the latest 100 versions kept
-and returned. Tokens matching no key share one budget per process, a burst of 100 refilling at 20 per
-second, and then get 429 before the database is read, except tokens that have worked since start.
+and returned. Tokens matching no key share one budget per client address, a burst of 100 refilling at 20 per
+second, and then get 429 before the database is read, except tokens that have worked since start. Sign-ins
+and `memoryos login` have a budget per client address too, 60 at once and one a second.
 `POST /mcp` exposes the MCP tools in section 3 under the same authorization. It supports clients on
 MCP revision 2026-07-28 and earlier, and rejects any `Origin` that is not localhost. It has no CORS
 layer, so browser clients on other origins are not supported.
+
+A server with accounts also serves the browser page at `/`, sign-in under `/auth`, the person's account
+under `/account`, and the page's requests under `/api`. These belong to the page and to
+`memoryos login`, not to the contract in `docs/openapi.yaml`, and may change with either. `/api` and
+`/account` need the session cookie and an `X-MemoryOS-UI` header. A server without accounts answers
+404 for all of them.
 
 Pages: title, body, summary and section limits are in section 8. `GET /v1/pages` returns at most 500
 pages, default 100.
@@ -506,7 +531,7 @@ The environment wins. A missing file is no settings; one that cannot be read sto
 | `DATABASE_URL` | required | PostgreSQL URL, or a `sqlite:` URL such as `sqlite:///absolute/path/memoryos.db` |
 | `MEMORYOS_BIND` | `127.0.0.1:6366` | The Docker image sets `0.0.0.0:6366`, published on the host's loopback by Compose |
 | `MEMORYOS_DB_MAX_CONNECTIONS` | `20` | PostgreSQL only; SQLite uses one connection |
-| `MEMORYOS_RATE_LIMIT_RPS` | `100` | Per key |
+| `MEMORYOS_RATE_LIMIT_RPS` | `100` | Per key, for keys that belong to no person |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Traces are exported only when set |
 | `MEMORYOS_REQUEST_TIMEOUT_SECS` | `30` | |
 | `MEMORYOS_MODEL_CACHE` | user cache dir | Local models, the embedder's and the reranker's. Leave `HF_HOME` unset, since it overrides this |
@@ -515,6 +540,16 @@ The environment wins. A missing file is no settings; one that cannot be read sto
 | `MEMORYOS_RERANK_MODEL` | `bge-reranker-base` | One of `bge-reranker-base`, `bge-reranker-v2-m3`, `jina-reranker-v1-turbo-en`, `ms-marco-minilm-l6`, `laya-multilingual`, each pinned to a Hugging Face revision. `memoryos reranker list` shows sizes and languages. Laya is a decision model asked whether each statement answers the query, not a cross-encoder |
 | `MEMORYOS_REFLECT_MIN_FACTS` | `3` | Fewest uncited facts on one subject that a reflect batch offers as a topic, 2 to 1000 |
 | `MEMORYOS_RERANK_TOP` | `10` | Most facts one recall sends to the reranker, as `min(limit * 2, this)`. Below 2 nothing is reranked |
+| `MEMORYOS_PUBLIC_URL` | unset | The address people open, such as `https://memory.example`. With the next two it turns accounts on; needs Postgres, and https unless it is localhost |
+| `MEMORYOS_GOOGLE_CLIENT_ID`, `MEMORYOS_GOOGLE_CLIENT_SECRET` | unset | A Google OAuth client whose redirect URI is `<public URL>/auth/google/callback` |
+| `MEMORYOS_SIGNUP` | `closed` | `open` lets anyone with a Google account create one. `closed` lets only the addresses in the next line. Existing accounts can always sign in |
+| `MEMORYOS_SIGNUP_EMAILS` | none | Comma list of addresses that may always create an account, while sign-up is closed or its daily number is reached |
+| `MEMORYOS_SIGNUP_PER_DAY` | `50` | Accounts created in 24 hours while sign-up is open. More wait |
+| `MEMORYOS_MEMORY_MAX_MB` | `100` | Size of one memory, a person's or a team's: its text, plus 4 KB per row with a vector and 256 bytes per other row |
+| `MEMORYOS_PERSON_RPS` | `30` | Requests a second of one person, over all their keys and browsers |
+| `MEMORYOS_PERSON_PARALLEL` | `4` | Requests of one person that need a model at once. A further one waits up to 2 seconds, then gets 429 |
+| `MEMORYOS_CLIENT_IP_HEADER` | unset | Header in which a proxy names the client, such as `X-Real-IP`. Used only for connections from a private address. Without it, limits per address see the proxy as one client |
+| `MEMORYOS_OIDC_ISSUER` | `https://accounts.google.com` | For tests with a stand-in for Google |
 
 The reranker loads after the embedder. It never stops the server from starting: until it has loaded, or
 if it fails, recall keeps the fused order. `/readyz` reports it as `reranker`: `loading`, `ready`,
@@ -566,7 +601,8 @@ to save.
 - SQLite is a single-process embedded backend with one writer connection and exact cosine scans,
   not a multi-instance or HNSW-performance equivalent of PostgreSQL.
 - Embedding width is fixed at 384. Changing model needs re-embedding.
-- The rate limiter is in-process, so the limit applies per server instance.
+- The limits per key and per person are in-process, so they apply per server instance. Requests running at
+  the same time can each pass the size check, so a memory can end a few requests over its limit.
 - Embedder errors log only the text before the first colon, because the rest can quote content. This
   makes model failures harder to diagnose from logs.
 - `known_at` is not fully bitemporal: `valid_to` and `status` are not versioned, so a later close or

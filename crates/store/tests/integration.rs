@@ -4847,3 +4847,61 @@ async fn insight_text_function_returns_nothing_for_another_or_unset_tenant() -> 
     }
     Ok(())
 }
+
+// ---- Graph links (shared with the SQLite suite) ----------------------------------------------
+
+#[macro_use]
+#[path = "support/graph_links.rs"]
+mod graph_link_suite;
+
+async fn graph_db() -> Res<(memoryos_store::Store, Db)> {
+    let db = db().await;
+    let store = PgStore::connect(&db.url, 4).await?;
+    Ok((memoryos_store::Store::Postgres(store), db))
+}
+
+graph_link_tests!(graph_db();
+    a_named_entity_is_linked_by_the_commit,
+    a_later_entity_or_alias_links_older_facts,
+    mentions_stay_in_their_tenant_and_scope,
+    a_purge_removes_mentions_and_links_facts_again,
+    repair_merges_duplicates_once_and_a_dry_run_changes_nothing,
+    the_graph_counts_every_current_fact_and_no_other,
+    the_facts_behind_a_link_can_be_listed,
+    only_the_walk_that_asks_follows_mentions,
+);
+
+/// A table that `TENANT_TABLES` misses would survive an account's deletion and be left out of its
+/// export.
+#[tokio::test]
+async fn tenant_tables_are_every_table_with_a_tenant_in_reference_order() -> TestResult {
+    let db = db().await;
+    let mut found: Vec<String> = sqlx::query_scalar(
+        "SELECT c.table_name::text FROM information_schema.columns c \
+         JOIN information_schema.tables t USING (table_schema, table_name) \
+         WHERE c.table_schema = 'public' AND c.column_name = 'tenant' \
+           AND t.table_type = 'BASE TABLE' AND c.table_name <> 'api_keys'",
+    )
+    .fetch_all(&db.admin)
+    .await?;
+    let mut listed = memoryos_store::TENANT_TABLES.map(str::to_owned).to_vec();
+    let position = |name: &str| listed.iter().position(|table| table == name);
+    let references: Vec<(String, String)> = sqlx::query_as(
+        "SELECT conrelid::regclass::text, confrelid::regclass::text FROM pg_constraint \
+         WHERE contype = 'f' AND conrelid <> confrelid",
+    )
+    .fetch_all(&db.admin)
+    .await?;
+    for (from, to) in references {
+        if let (Some(from_at), Some(to_at)) = (position(&from), position(&to)) {
+            assert!(
+                to_at < from_at,
+                "{from} refers to {to}, which must come first"
+            );
+        }
+    }
+    found.sort();
+    listed.sort();
+    assert_eq!(found, listed);
+    Ok(())
+}

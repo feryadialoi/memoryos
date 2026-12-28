@@ -13,7 +13,8 @@ use axum::routing::{delete, get, post, put, MethodRouter};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use memoryos_core::{
-    FactListState, InsightFilter, InsightLevel, InsightSourceRef, InsightStatus, MemoryStore, Scope,
+    FactListState, FactsAbout, InsightFilter, InsightLevel, InsightSourceRef, InsightStatus,
+    MemoryStore, Scope,
 };
 use memoryos_ingest::CommitRequest;
 use memoryos_retrieve::RecallRequest;
@@ -24,12 +25,14 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::Caller;
+use crate::cloud;
 use crate::error::{ApiError, ApiResult};
 use crate::mcp;
 use crate::service::{
     CandidatesRequest, InsightWriteRequest, PageWriteRequest, PutBlockRequest, ReflectBatchRequest,
     ReflectDeclineRequest,
 };
+use crate::web;
 
 const READY_DATABASE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -74,6 +77,7 @@ pub fn route_table() -> Vec<Route> {
         bearer("GET", "/v1/facts/{id}", get(get_fact)),
         bearer("GET", "/v1/facts/{id}/history", get(fact_history)),
         bearer("POST", "/v1/facts/{id}/invalidate", post(invalidate_fact)),
+        bearer("GET", "/v1/graph", get(graph)),
         bearer("GET", "/v1/entities/{id}", get(get_entity)),
         bearer("GET", "/v1/entities/{id}/neighbors", get(neighbors)),
         bearer("GET", "/v1/quarantine", get(list_quarantine)),
@@ -116,6 +120,9 @@ pub fn route_table() -> Vec<Route> {
             get(page_versions),
         ),
         bearer("DELETE", "/v1/users/{user_id}/memory", delete(delete_user)),
+        bearer("DELETE", "/v1/device", delete(web::disconnect_device)),
+        bearer("GET", "/v1/import", get(cloud::describe_import)),
+        bearer("POST", "/v1/import", post(cloud::import_rows)),
         bearer("GET", "/v1/insights", get(list_insights)),
         bearer("POST", "/v1/insights", post(write_insight)),
         bearer(
@@ -159,6 +166,10 @@ pub fn router(state: &AppState) -> Router<AppState> {
         } else {
             protected = protected.route(route.path, route.handler);
         }
+    }
+    if let Some(accounts) = &state.accounts {
+        let served = open.clone().merge(protected.clone());
+        open = open.merge(web::router(state, accounts.clone(), served));
     }
     let protected = protected.route_layer(axum::middleware::from_fn_with_state(
         state.clone(),
@@ -338,8 +349,7 @@ async fn candidates(
     Extension(caller): Extension<Caller>,
     ApiJson(req): ApiJson<CandidatesRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let facts = state.services.candidates(&caller, req).await?;
-    Ok(Json(json!({"facts": facts})))
+    Ok(Json(state.services.candidates(&caller, req).await?))
 }
 
 async fn commit(
@@ -362,6 +372,8 @@ async fn list_scopes(
 struct FactsQuery {
     scope: Scope,
     state: Option<FactListState>,
+    entity: Option<Uuid>,
+    other: Option<Uuid>,
     limit: Option<i64>,
     before: Option<Uuid>,
 }
@@ -371,17 +383,38 @@ async fn list_facts(
     Extension(caller): Extension<Caller>,
     ApiQuery(query): ApiQuery<FactsQuery>,
 ) -> ApiResult<impl IntoResponse> {
+    if query.other.is_some() && query.entity.is_none() {
+        return Err(ApiError::invalid_input("other needs entity"));
+    }
+    let about = query.entity.map(|entity| FactsAbout {
+        entity,
+        other: query.other,
+    });
     let facts = state
         .services
         .list_facts(
             &caller,
             &query.scope,
             query.state,
+            about,
             query.limit,
             query.before,
         )
         .await?;
     Ok(Json(json!({"facts": facts})))
+}
+
+#[derive(Deserialize)]
+struct GraphQuery {
+    scope: Scope,
+}
+
+async fn graph(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    ApiQuery(query): ApiQuery<GraphQuery>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(state.services.graph(&caller, &query.scope).await?))
 }
 
 async fn get_fact(
@@ -676,11 +709,12 @@ async fn list_insights(
         level: query.level,
         status: query.status,
     };
-    let insights = state
-        .services
-        .list_insights(&caller, &scopes, &filter, query.limit)
-        .await?;
-    Ok(Json(json!({"insights": insights})))
+    Ok(Json(
+        state
+            .services
+            .list_insights(&caller, &scopes, &filter, query.limit)
+            .await?,
+    ))
 }
 
 async fn write_insight(
