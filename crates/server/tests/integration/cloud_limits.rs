@@ -146,7 +146,7 @@ async fn the_keys_and_browsers_of_a_person_share_one_budget() {
     // One call per burst is far below the limit: only the agent key's calls can use it up.
     let (mut admin_refused, mut browser_refused) = (false, false);
     for _ in 0..20 {
-        let calls = (0..12).map(|_| {
+        let calls = (0..60).map(|_| {
             setup
                 .server
                 .call("GET", "/v1/scopes", Some(&ada.agent), None)

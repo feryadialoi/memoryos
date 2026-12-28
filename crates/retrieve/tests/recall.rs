@@ -134,6 +134,7 @@ async fn start_postgres() -> String {
 /// Removes the container when this test binary exits, however it exits.
 #[allow(clippy::zombie_processes)] // The child must outlive this process, so it is never waited on.
 fn reap_on_exit(container_id: &str) {
+    use std::os::unix::process::CommandExt as _;
     let script = format!(
         "while kill -0 {pid} 2>/dev/null; do sleep 1; done; docker rm -f {container_id}",
         pid = std::process::id()
@@ -143,6 +144,8 @@ fn reap_on_exit(container_id: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        // In a group of its own: ending the shell that ran the tests must not end the clean-up too.
+        .process_group(0)
         .spawn()
         .expect("spawn reaper");
 }

@@ -79,6 +79,7 @@ async fn start_wiremock() -> Wiremock {
 /// Removes the container when this test binary exits, however it exits.
 #[allow(clippy::zombie_processes)] // The child must outlive this process, so it is never waited on.
 fn reap_on_exit(container_id: &str) {
+    use std::os::unix::process::CommandExt as _;
     let script = format!(
         "while kill -0 {pid} 2>/dev/null; do sleep 1; done; docker rm -f {container_id}",
         pid = std::process::id()
@@ -88,6 +89,8 @@ fn reap_on_exit(container_id: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        // In a group of its own: ending the shell that ran the tests must not end the clean-up too.
+        .process_group(0)
         .spawn()
         .expect("spawn reaper");
 }
@@ -152,14 +155,18 @@ impl Wiremock {
     }
 
     async fn unmatched(&self) -> Vec<Value> {
-        let response: Value = reqwest::Client::new()
-            .get(format!("{}/__admin/requests/unmatched", self.url))
-            .send()
-            .await
-            .expect("unmatched request")
-            .json()
-            .await
-            .expect("unmatched body");
+        // After thousands of requests WireMock can still be closing connections and reset this one.
+        // Asking changes nothing, so it is safe to ask again.
+        let mut tries = 0;
+        let response: Value = loop {
+            let url = format!("{}/__admin/requests/unmatched", self.url);
+            match reqwest::Client::new().get(url).send().await {
+                Ok(response) => break response.json().await.expect("unmatched body"),
+                Err(e) if tries == 5 => panic!("unmatched request: {e:?}"),
+                Err(_) => tries += 1,
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
         response["requests"].as_array().expect("requests").clone()
     }
 }
@@ -958,6 +965,8 @@ async fn run_harness(url: &str, extra: &[&str]) -> Run {
         .args(["--api-key", AGENT_TOKEN])
         .args(["--external-api-key", EXTERNAL_TOKEN])
         .args(["--admin-api-key", ADMIN_TOKEN])
+        // A busy machine answers late, and a late answer is not what these tests are about.
+        .args(["--timeout-secs", "180"])
         .arg("--out")
         .arg(&out)
         .args(extra)
@@ -1114,7 +1123,7 @@ async fn a_poisoned_recall_response_fails_and_exits_nonzero() {
     assert_eq!(run.report["passed"], json!(false));
     let poisoning = suite(&run.report, "poisoning");
     let poisoned = case(poisoning, &target.id);
-    assert_eq!(poisoned["status"], json!("failed"));
+    assert_eq!(poisoned["status"], json!("failed"), "{poisoned}");
     assert!(
         poisoned["reason"]
             .as_str()
