@@ -141,3 +141,9 @@ Limits (ADR 0013, specs/cloud-limits.md):
 - New error code `memory_full` (403), and `space` in `GET /v1/import`.
 - `MEMORYOS_RATE_LIMIT_RPS` no longer applies to the keys of people, who share `MEMORYOS_PERSON_RPS`.
 - `deploy/loadtest` builds again and has shape `d`, many people with 1,000 facts each.
+
+Memory sky (ADR 0014, specs/memory-sky.md):
+
+- The web page is new: `sky.js`, `windows.js` and `views.js` beside `app.js` and `account.js`, on
+  `ds.css`, a copy of the stylesheet of DesignOS. No route, table or answer of the API changed.
+- d3-force and its license are removed.

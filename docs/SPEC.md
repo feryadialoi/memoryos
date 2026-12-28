@@ -608,7 +608,7 @@ to save.
 - `known_at` is not fully bitemporal: `valid_to` and `status` are not versioned, so a later close or
   approval shows up in reads at an earlier `known_at`.
 - `GET /v1/scopes` scans the tenant's facts, so it slows with size. It is for occasional reads. The page
-  draws at most the newest 300 facts in Map and Timeline, and says so.
+  draws at most the newest 5,000 facts (specs/memory-sky.md), and says so in "All facts".
 - Page sections are split at 1,000 characters, about 250 tokens of English. CJK text takes about one
   token per character, so a long CJK section is truncated by the embedder (512 tokens) and the reranker
   (256 tokens). Splitting by token count would fix it.

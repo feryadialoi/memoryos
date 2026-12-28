@@ -15,8 +15,6 @@ const SIGN_IN_PROBLEMS = {
 
 let signInProblem = null;
 let account = null;
-// What is open instead of a memory: "account", "team" or nothing.
-let cloudPage = null;
 
 async function accountCall(path, options) {
   const response = await fetch(`/account${path}`, {
@@ -46,7 +44,7 @@ async function loadAccount() {
 // The session ended: here, on another device, or by itself.
 function showSignIn() {
   account = null;
-  cloudPage = null;
+  closeWindows();
   render();
 }
 
@@ -58,13 +56,13 @@ function readSignInProblem() {
 }
 
 function renderSignIn() {
-  return h("main", { class: "sign-in" }, h("div", { class: "sign-in-card" },
+  return h("main", { class: "sign-in" }, h("div", { class: "ds-panel sign-in-card" },
     h("img", { class: "sign-in-mark", alt: "", src: document.querySelector("link[rel=icon]").href }),
     h("h1", {}, "MemoryOS"),
     h("p", {}, "One private memory for all your AI agents, on every computer you use."),
     signInProblem && h("p", { class: "sign-in-problem", role: "alert" }, signInProblem),
     pendingInvite() && h("p", { class: "sign-in-invite" }, "You are invited to a team. Sign in to see the invite."),
-    h("a", { class: "btn primary sign-in-button", href: "/auth/google/login" }, "Continue with Google"),
+    h("a", { class: "ds-btn ds-btn-primary ds-btn-lg sign-in-button", href: "/auth/google/login" }, "Continue with Google"),
     h("p", { class: "help" }, "MemoryOS receives your name and email from Google, and nothing else."),
     h("details", { class: "privacy" }, h("summary", {}, "What is stored, and who can read it"),
       h("ul", {},
@@ -75,27 +73,13 @@ function renderSignIn() {
 }
 
 function openAccount() {
-  cloudPage = "account";
-  render();
-  return guarded(async () => { if (await loadAccount()) render(); else showSignIn(); });
-}
-
-function closeAccount() {
-  cloudPage = null;
-  render();
-  return refresh(true);
-}
-
-function accountButton() {
-  if (!CLOUD || !account) return null;
-  return h("button", { class: "account-button", title: account.user.email, "aria-label": "Your account", "aria-current": cloudPage === "account" ? "true" : null, onclick: openAccount },
-    h("span", { class: "space-avatar" }, account.user.display_name.slice(0, 1).toUpperCase()),
-    h("span", { class: "space-name" }, account.user.display_name));
+  openWindow({ key: "account", title: account.user.display_name, note: account.user.email, width: 560, height: 700, view: renderAccount });
+  return guarded(async () => { if (await loadAccount()) redraw("account"); else showSignIn(); });
 }
 
 function copyable(text) {
   return h("div", { class: "command" }, h("code", {}, text),
-    h("button", { class: "btn", onclick: () => navigator.clipboard.writeText(text)
+    h("button", { class: "ds-btn", onclick: () => navigator.clipboard.writeText(text)
       .then(() => toast("Copied"), () => toast("Select the text and copy it yourself", true)) }, "Copy"));
 }
 
@@ -127,7 +111,7 @@ function changeAccount(path, options, done) {
   return guarded(async () => {
     await accountCall(path, options);
     toast(done);
-    if (await loadAccount()) render(); else showSignIn();
+    if (await loadAccount()) redraw("account"); else showSignIn();
   });
 }
 
@@ -156,33 +140,31 @@ function renderAccount() {
     submit: "Delete everything",
     onSubmit: (email) => changeAccount("/delete", { method: "POST", body: { email } }, "Your account is deleted"),
   });
-  return h("div", { class: "account" },
-    h("button", { class: "link-btn", onclick: closeAccount }, "Back to your memory"),
-    h("div", { class: "account-head" },
-      h("div", {}, h("h1", {}, user.display_name), h("div", { class: "meta" }, user.email)),
-      h("button", { class: "btn", onclick: () => changeAccount("/sign-out", { method: "POST" }, "Signed out") }, "Sign out")),
-    h("section", { class: "card" }, h("h2", {}, "Teams"),
+  return h("div", {},
+    h("section", { class: "card" }, h("h3", {}, "Teams"),
       account.teams.length
-        ? account.teams.map((item) => accountRow(item.name, ROLES[item.role][0], h("button", { class: "btn", onclick: () => openTeam(item.slug) }, "Open")))
+        ? account.teams.map((item) => accountRow(item.name, ROLES[item.role][0], h("button", { class: "ds-btn", onclick: () => openTeam(item.slug) }, "Open")))
         : h("p", { class: "help" }, "Share a memory with other people and their agents."),
-      h("p", { class: "account-foot" }, h("button", { class: "btn", onclick: startNewTeam }, "New team"))),
-    h("section", { class: "card" }, h("h2", {}, "Computers"),
+      h("p", { class: "account-foot" }, h("button", { class: "ds-btn", onclick: startNewTeam }, "New team"))),
+    h("section", { class: "card" }, h("h3", {}, "Computers"),
       devices.length
         ? devices.map((device) => accountRow(device.name, `${lastUsed(device.last_used_at)}, connected ${date(device.created_at)}`,
-          h("button", { class: "btn", onclick: () => disconnect(device) }, "Disconnect")))
+          h("button", { class: "ds-btn", onclick: () => disconnect(device) }, "Disconnect")))
         : h("p", { class: "help" }, "No computer is connected yet."),
       h("details", { open: devices.length ? null : true }, h("summary", {}, "Connect a computer"), connectSteps())),
-    h("section", { class: "card" }, h("h2", {}, "Browsers"),
+    h("section", { class: "card" }, h("h3", {}, "Browsers"),
       sessions.map((session) => accountRow(browserName(session.user_agent),
         session.id === here ? "This browser" : `${lastUsed(session.last_used_at)}, signed in ${date(session.created_at)}`,
-        session.id !== here && h("button", { class: "btn", onclick: () => changeAccount(`/sessions/${session.id}`, { method: "DELETE" }, "That browser is signed out") }, "Sign out"))),
-      h("p", { class: "account-foot" }, h("button", { class: "btn", onclick: everywhere }, "Sign out everywhere"))),
+        session.id !== here && h("button", { class: "ds-btn", onclick: () => changeAccount(`/sessions/${session.id}`, { method: "DELETE" }, "That browser is signed out") }, "Sign out"))),
+      h("p", { class: "account-foot actions" },
+        h("button", { class: "ds-btn", onclick: () => changeAccount("/sign-out", { method: "POST" }, "Signed out") }, "Sign out here"),
+        h("button", { class: "ds-btn", onclick: everywhere }, "Sign out everywhere"))),
     spaceCard("Space"),
-    h("section", { class: "card" }, h("h2", {}, "Your data"),
+    h("section", { class: "card" }, h("h3", {}, "Your data"),
       accountRow("Download your memory", "One file with everything stored about you: facts with their history, pages, insights and notes.",
-        h("a", { class: "btn", href: "/account/export", download: "" }, "Download")),
+        h("a", { class: "ds-btn", href: "/account/export", download: "" }, "Download")),
       accountRow("Delete your account", "Removes your account and all of your memory.",
-        h("button", { class: "btn danger", onclick: remove }, "Delete"))));
+        h("button", { class: "ds-btn ds-btn-danger", onclick: remove }, "Delete"))));
 }
 
 // ---- Teams (specs/teams.md) -------------------------------------------------------------------
@@ -204,7 +186,7 @@ function spaceCard(title, slug) {
     const size = (bytes) => (bytes < 1e6 ? "less than 1 MB" : `${Math.round(bytes / 1e6).toLocaleString()} MB`);
     const share = Math.min(1, space.used_bytes / space.max_bytes);
     const full = share >= 1;
-    append(card, [h("h2", {}, title),
+    append(card, [h("h3", {}, title),
       h("meter", { class: "space-meter", min: 0, max: 1, high: 0.9, optimum: 0, value: share, "aria-label": title }),
       h("p", { class: "help" }, `${size(space.used_bytes)} of ${size(space.max_bytes)} used.`,
         full ? " It is full, so nothing more is saved. Reading, download and deleting still work."
@@ -241,10 +223,9 @@ async function leftTeam(error) {
   if (![403, 404].includes(error.status) || !open || !(await loadAccount().catch(() => true)) || teamOf(S.scope)) return false;
   toast(`You are no longer in ${open.name}`, true);
   team = null;
-  cloudPage = null;
   S.scope = null;
   await loadScopes();
-  if (S.scope) await selectScope(S.scope); else render();
+  await selectScope(S.scope);
   return true;
 }
 
@@ -271,16 +252,17 @@ function startNewTeam() {
 }
 
 function renderNewTeam() {
-  return h("button", { class: "space new-space", onclick: startNewTeam },
-    h("span", { class: "space-avatar" }, "+"), h("span", { class: "space-name" }, "New team"));
+  return h("button", { class: "ds-btn ds-btn-sm new-space", onclick: startNewTeam }, "New team");
 }
 
+// The team's memory opens behind its page, so what is shown and what is managed are the same team.
 function openTeam(slug) {
   return guarded(async () => {
     team = await accountCall(`/teams/${slug}`);
-    S.scope = TEAM_SPACE + slug;
-    cloudPage = "team";
-    render();
+    if (S.scope !== TEAM_SPACE + slug) await selectScope(TEAM_SPACE + slug);
+    const open = openWindows.get("team");
+    if (open) { toFront(open); drawWindow(open); return; }
+    openWindow({ key: "team", title: team.name, width: 560, height: 700, view: (win) => { nameWindow(win, team.name, `${ROLES[team.role][0]}: ${ROLES[team.role][1].toLowerCase()}`); return renderTeam(); } });
   });
 }
 
@@ -291,25 +273,25 @@ function changeTeam(path, options, done, leaves) {
     try {
       await accountCall(`/teams/${slug}${path}`, options);
     } catch (error) {
-      // A picker shows the refused choice until the page is drawn again.
-      render();
+      // A picker shows the refused choice until the window is drawn again.
+      redraw("team");
       throw error;
     }
     toast(done);
     await loadAccount();
     if (leaves) {
+      closeWindow(openWindows.get("team"));
       team = null;
-      cloudPage = null;
       S.scope = null;
       await loadScopes();
-      return S.scope ? selectScope(S.scope) : render();
+      return selectScope(S.scope);
     }
     await openTeam(slug);
   });
 }
 
 function rolePicker(value, roles, label, onchange, fixed) {
-  return h("select", { class: "role-select", "aria-label": label, disabled: fixed ? true : null, title: fixed || null, onchange: (event) => onchange?.(event.target.value) },
+  return h("select", { class: "ds-input role-select", "aria-label": label, disabled: fixed ? true : null, title: fixed || null, onchange: (event) => onchange?.(event.target.value) },
     roles.map((role) => h("option", { value: role, selected: role === value }, ROLES[role][0])));
 }
 
@@ -350,7 +332,7 @@ function renderTeam() {
         owns ? rolePicker(person.role, ["owner", "admin", "member"], `Role of ${person.display_name}`, (role) => setRole(person, role),
           onlyOwner && person.user_id === me && "A team needs an owner. Make someone else an owner first.")
           : h("span", { class: "meta" }, ROLES[person.role][0]),
-        removable && h("button", { class: "btn", onclick: () => remove(person) }, "Remove")));
+        removable && h("button", { class: "ds-btn", onclick: () => remove(person) }, "Remove")));
   };
   const picker = rolePicker("member", ["member", "admin"], "Role of the person you invite");
   const invite = () => guarded(async () => {
@@ -360,27 +342,25 @@ function renderTeam() {
       h("p", {}, `Send this link to one person. It works once, until ${until(made.expires_at)}, and is not shown again:`),
       copyable(`${location.origin}/#invite=${made.invite}`));
   });
-  return h("div", { class: "account" },
-    h("button", { class: "link-btn", onclick: () => selectScope(TEAM_SPACE + team.slug) }, `Back to the memory of ${team.name}`),
-    h("div", { class: "account-head" },
-      h("div", {}, h("h1", {}, team.name), h("div", { class: "meta" }, `${ROLES[team.role][0]}: ${ROLES[team.role][1].toLowerCase()}`)),
-      !onlyOwner && h("button", { class: "btn", onclick: leave }, "Leave team")),
-    h("section", { class: "card" }, h("h2", {}, team.members.length === 1 ? "1 member" : `${team.members.length} members`),
+  return h("div", {},
+    h("section", { class: "card" }, h("h3", {}, team.members.length === 1 ? "1 member" : `${team.members.length} members`),
       team.members.map(memberRow),
       owns && h("p", { class: "account-foot help" }, `${ROLES.admin[0]}: ${ROLES.admin[1].toLowerCase()}. ${ROLES.member[0]}: ${ROLES.member[1].toLowerCase()}.`)),
-    runs && h("section", { class: "card" }, h("h2", {}, "Invite someone"),
-      h("div", { class: "invite-new" }, h("span", {}, "As"), picker, h("button", { class: "btn primary", onclick: invite }, "Create invite link")),
+    runs && h("section", { class: "card" }, h("h3", {}, "Invite someone"),
+      h("div", { class: "invite-new" }, h("span", {}, "As"), picker, h("button", { class: "ds-btn ds-btn-primary", onclick: invite }, "Create invite link")),
       h("div", { id: "new-invite", class: "steps" }),
       team.invites.map((open) => accountRow(`Open invite as ${ROLES[open.role][0].toLowerCase()}`, `From ${open.invited_by}, works until ${until(open.expires_at)}`,
-        h("button", { class: "btn", onclick: () => changeTeam(`/invites/${open.id}`, { method: "DELETE" }, "The invite is withdrawn") }, "Withdraw")))),
+        h("button", { class: "ds-btn", onclick: () => changeTeam(`/invites/${open.id}`, { method: "DELETE" }, "The invite is withdrawn") }, "Withdraw")))),
     spaceCard("Space", team.slug),
-    h("section", { class: "card" }, h("h2", {}, "Use it with your agents"),
+    h("section", { class: "card" }, h("h3", {}, "Use it with your agents"),
       h("div", { class: "steps" },
         h("p", {}, "Put this in a file named .memoryos.toml in a project. Agents working there then also read the team's memory:"),
         copyable(`spaces = ["team.${team.slug}"]`),
         h("p", { class: "help" }, `To save something for the team, ask your agent to save it to shared:team.${team.slug}. An owner or admin approves it before others see it.`))),
-    owns && h("section", { class: "card" }, h("h2", {}, "Delete the team"),
-      accountRow("Delete the team and its memory", "For every member, for good.", h("button", { class: "btn danger", onclick: destroy }, "Delete"))));
+    !onlyOwner && h("section", { class: "card" }, h("h3", {}, "Leave the team"),
+      accountRow("You and your agents lose its memory", "What you saved stays with the team.", h("button", { class: "ds-btn", onclick: leave }, "Leave"))),
+    owns && h("section", { class: "card" }, h("h3", {}, "Delete the team"),
+      accountRow("Delete the team and its memory", "For every member, for good.", h("button", { class: "ds-btn ds-btn-danger", onclick: destroy }, "Delete"))));
 }
 
 // ---- Joining by a link ------------------------------------------------------------------------

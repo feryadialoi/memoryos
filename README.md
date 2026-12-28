@@ -239,20 +239,30 @@ memoryos ui
 ```
 
 This opens a page in your browser showing what is remembered. It needs no extra install, and it keeps
-running until you press Ctrl+C. Press `/` to ask a question, `1` to `4` to switch views, and `Esc` to
-close a detail panel.
+running until you press Ctrl+C.
 
-| View | What it answers |
+![Every fact is a point of light, gathered around the thing it is about](docs/images/ui-sky.png)
+
+Every fact is a point of light. A brighter one is newer, a gray one was replaced. The same points
+take three forms:
+
+| Form | What it shows |
 |---|---|
-| **Facts** | What is known now, grouped by person or thing, and what was replaced |
-| **Map** | How people and things connect, also when a fact only mentions one of them. Click one, or a link, to see its facts |
-| **Timeline** | When each fact was true and how it changed |
-| **Review** | What is held back from your agent, with its source, to approve or reject |
-| **Ask** | The facts your agent would get for a question |
+| **By thing** | A cluster per person or thing, with lines between those that share facts. Drag a cluster to where you want it |
+| **By time** | When each fact became true, from left to right |
+| **By link** | All things in a ring, with lines across it |
 
-![The timeline, with one fact's history and source](docs/images/ui-timeline.png)
+Click a cluster, a line or a point to read its facts, with their history and source. What you open
+comes in windows you can move, resize and put side by side: all facts, knowledge pages, insights,
+review and more. **Play history** shows the memory growing, and the slider shows it as it was on a day.
+Ask a question in the box at the bottom to get the facts your agent would get.
 
-![Held-back facts waiting for review](docs/images/ui-review.png)
+Keys: `/` asks, `1` to `3` change the form, `+` and `-` zoom, `Esc` closes the window in front. **View**
+has the colors, what to show, and a switch for less movement.
+
+![A thing and one of its facts, side by side](docs/images/ui-windows.png)
+
+![An edit to a page, waiting for review](docs/images/ui-review.png)
 
 In a terminal, or over SSH with no browser, run `memoryos tui` instead. It has the Facts, Review, Ask,
 Timeline and Map views. Keys: `1` to `5` switch views, `[` and `]` switch scope, `Enter` opens

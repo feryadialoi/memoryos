@@ -46,14 +46,16 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
 
 const INDEX_HTML: &str = include_str!("assets/index.html");
 const APP_JS: &str = include_str!("assets/app.js");
+const SKY_JS: &str = include_str!("assets/sky.js");
+const WINDOWS_JS: &str = include_str!("assets/windows.js");
+const VIEWS_JS: &str = include_str!("assets/views.js");
 const ACCOUNT_JS: &str = include_str!("assets/account.js");
 const MARKDOWN_JS: &str = include_str!("assets/markdown.js");
 /// Mermaid 11.4.1 (MIT, `assets/vendor/mermaid.LICENSE`), loaded only when a page has a diagram.
 const MERMAID_JS: &str = include_str!("assets/vendor/mermaid.min.js");
-/// d3-force 3.0.0 with d3-quadtree 3.0.1, d3-dispatch 3.0.1 and d3-timer 3.0.1 (ISC,
-/// `assets/vendor/d3-force.LICENSE`), loaded when the Map tab opens.
-const D3_FORCE_JS: &str = include_str!("assets/vendor/d3-force.min.js");
 const STYLE_CSS: &str = include_str!("assets/style.css");
+/// A copy of `css/ds.css` from DesignOS. Changes belong there, not here.
+const DS_CSS: &str = include_str!("assets/ds.css");
 
 /// Page edits by `scope/slug`: `None` while the editor is open, then the outcome.
 type Edits = Arc<Mutex<HashMap<String, Option<Result<String, String>>>>>;
@@ -115,17 +117,18 @@ pub(crate) fn cloud_index() -> String {
 /// The page and its files, around the given `index.html`.
 pub(crate) fn assets<S: Clone + Send + Sync + 'static>(index: String) -> Router<S> {
     const JS: &str = "text/javascript; charset=utf-8";
+    const CSS: &str = "text/css; charset=utf-8";
     Router::new()
         .route("/", get(|| asset(index, "text/html; charset=utf-8")))
         .route("/app.js", get(|| asset(APP_JS, JS)))
+        .route("/sky.js", get(|| asset(SKY_JS, JS)))
+        .route("/windows.js", get(|| asset(WINDOWS_JS, JS)))
+        .route("/views.js", get(|| asset(VIEWS_JS, JS)))
         .route("/account.js", get(|| asset(ACCOUNT_JS, JS)))
         .route("/markdown.js", get(|| asset(MARKDOWN_JS, JS)))
         .route("/vendor/mermaid.min.js", get(|| asset(MERMAID_JS, JS)))
-        .route("/vendor/d3-force.min.js", get(|| asset(D3_FORCE_JS, JS)))
-        .route(
-            "/style.css",
-            get(|| asset(STYLE_CSS, "text/css; charset=utf-8")),
-        )
+        .route("/style.css", get(|| asset(STYLE_CSS, CSS)))
+        .route("/ds.css", get(|| asset(DS_CSS, CSS)))
 }
 
 /// Runs until Ctrl+C. Only a failure to reach the server is left for the page to show.
@@ -771,9 +774,19 @@ mod tests {
         assert_eq!(body_json(again).await, json!({"editing": false}));
     }
 
+    // spec: memory-sky.R-011 memory-sky.AC-011
     #[test]
     fn page_assets_load_nothing_from_outside_and_set_no_inline_code() {
-        for asset in [INDEX_HTML, APP_JS, MARKDOWN_JS, STYLE_CSS] {
+        for asset in [
+            INDEX_HTML,
+            APP_JS,
+            SKY_JS,
+            WINDOWS_JS,
+            VIEWS_JS,
+            MARKDOWN_JS,
+            STYLE_CSS,
+            DS_CSS,
+        ] {
             assert!(!asset.contains("https://"), "external URL in an asset");
             assert!(!asset.contains("innerHTML"), "innerHTML in an asset");
         }

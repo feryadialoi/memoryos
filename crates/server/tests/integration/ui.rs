@@ -282,10 +282,14 @@ async fn the_page_serves_itself_locked_down() {
     assert!(response.text().await.expect("body").contains("/app.js"));
     for asset in [
         "app.js",
+        "sky.js",
+        "windows.js",
+        "views.js",
+        "account.js",
         "markdown.js",
         "vendor/mermaid.min.js",
-        "vendor/d3-force.min.js",
         "style.css",
+        "ds.css",
     ] {
         let response = page
             .http
