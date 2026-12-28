@@ -87,7 +87,7 @@ services:
       MEMORYOS_GOOGLE_CLIENT_SECRET: ${MEMORYOS_GOOGLE_CLIENT_SECRET:-}
       MEMORYOS_SIGNUP: ${MEMORYOS_SIGNUP:-}
       MEMORYOS_SIGNUP_EMAILS: ${MEMORYOS_SIGNUP_EMAILS:-}
-      OTEL_EXPORTER_OTLP_ENDPOINT:${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     # /readyz fails until the embedding model has loaded, up to 15 minutes on a first start. The
     # reranking model loads after it and does not hold readiness back.
     healthcheck:
