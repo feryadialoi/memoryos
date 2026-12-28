@@ -146,3 +146,9 @@ Faster checks:
 
 - `scripts/check.sh` is what CI and a person run. It builds every test program once and runs them three at
   a time. Lint and test are separate CI jobs, and on `main` only `deploy.yml` builds the image.
+
+Memory sky (ADR 0014, specs/memory-sky.md):
+
+- The web page is new: `sky.js`, `windows.js` and `views.js` beside `app.js` and `account.js`, on
+  `ds.css`, a copy of the stylesheet of DesignOS. No route, table or answer of the API changed.
+- d3-force and its license are removed.

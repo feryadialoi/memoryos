@@ -593,8 +593,8 @@ async fn ask_device(
          <input type=\"hidden\" name=\"code_challenge\" value=\"{challenge}\">\
          <input type=\"hidden\" name=\"state\" value=\"{state}\">\
          <input type=\"hidden\" name=\"device\" value=\"{device}\">\
-         <a class=\"btn\" href=\"/\">Cancel</a> \
-         <button class=\"btn primary\" type=\"submit\">Connect</button></form>",
+         <a class=\"ds-btn\" href=\"/\">Cancel</a> \
+         <button class=\"ds-btn ds-btn-primary\" type=\"submit\">Connect</button></form>",
         email = escape(&me.user.email),
         port = request.port,
         challenge = request.code_challenge,
@@ -666,8 +666,8 @@ fn card(status: StatusCode, title: &str, body: &str) -> Response {
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <meta name=\"color-scheme\" content=\"light dark\"><title>{title} · MemoryOS</title>\
-         <link rel=\"stylesheet\" href=\"/style.css\"></head>\
-         <body><main class=\"sign-in\"><div class=\"sign-in-card\">{body}</div></main></body></html>"
+         <link rel=\"stylesheet\" href=\"/style.css\"><link rel=\"stylesheet\" href=\"/ds.css\"></head>\
+         <body class=\"ds-body\"><main class=\"sign-in\"><div class=\"ds-panel sign-in-card\">{body}</div></main></body></html>"
     );
     // The browser checks form-action again on the redirect that follows the form.
     let policy = "default-src 'none'; style-src 'self'; base-uri 'none'; \
