@@ -597,6 +597,64 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PurgeReport" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/import:
+    get:
+      summary: >-
+        What an import into this account must match, and the rows it holds per table. Review key of a
+        computer logged in to an account; 404 on a server without accounts
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [embedding_model, counts]
+                properties:
+                  embedding_model: { type: string }
+                  counts:
+                    type: object
+                    additionalProperties: { type: integer }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      summary: >-
+        Store rows that `memoryos cloud import` read from another MemoryOS, all of them or none
+        (ADR 0011). Rows already there stay. Same key as GET
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [embedding_model, table, rows]
+              properties:
+                embedding_model: { type: string }
+                table:
+                  type: string
+                  description: A table of the export, or `fact_links` after all facts
+                rows:
+                  type: array
+                  items: { type: object, additionalProperties: true }
+      responses:
+        "200":
+          description: Stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mapped, kept]
+                properties:
+                  mapped:
+                    description: Pairs of the id sent and the id the account has under the same name
+                    type: array
+                    items:
+                      type: array
+                      items: { type: string, format: uuid }
+                  kept:
+                    description: Blocks and pages the account keeps as they are
+                    type: array
+                    items: { type: string, format: uuid }
+        default: { $ref: "#/components/responses/Error" }
   /v1/device:
     delete:
       summary: >-

@@ -1,5 +1,7 @@
 //! Bearer tokens and scope patterns (SPEC section 6).
 
+use std::net::{IpAddr, Ipv4Addr};
+
 use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
@@ -9,6 +11,7 @@ use memoryos_accounts::{all_scopes, SignedIn};
 use memoryos_core::{ApiKey, MemoryStore, RequestContext, Scope, Trust};
 
 use crate::app::AppState;
+use crate::client_address::ClientAddress;
 use crate::error::{ApiError, ApiResult};
 
 const TOKEN_PREFIX: &str = "mos_";
@@ -210,7 +213,8 @@ pub async fn authenticate(
 ) -> Response {
     // Owned, because a request is not `Sync` and so cannot be borrowed across the lookup.
     let token = bearer_token(&request).map(str::to_owned);
-    let caller = match resolve(&state, token).await {
+    let address = client_address(&request);
+    let caller = match resolve(&state, address, token).await {
         Ok(caller) => caller,
         Err(error) => return error.into_response(),
     };
@@ -221,10 +225,18 @@ pub async fn authenticate(
     next.run(request).await
 }
 
-async fn resolve(state: &AppState, token: Option<String>) -> ApiResult<Caller> {
+/// Unknown only where no connection was made, as in a test of the router alone.
+pub fn client_address(request: &Request) -> IpAddr {
+    request
+        .extensions()
+        .get::<ClientAddress>()
+        .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |address| address.0)
+}
+
+async fn resolve(state: &AppState, address: IpAddr, token: Option<String>) -> ApiResult<Caller> {
     let token = token.ok_or_else(ApiError::unauthorized)?;
     let hash = hash_token(&token);
-    state.failed_auth.check(&hash).map_err(|wait| {
+    state.failed_auth.check(address, &hash).map_err(|wait| {
         ApiError::too_many_failed_tokens(wait.as_secs_f64().ceil().max(1.0) as u64)
     })?;
     match state.services.store.find_api_key(&hash).await? {
@@ -233,7 +245,7 @@ async fn resolve(state: &AppState, token: Option<String>) -> ApiResult<Caller> {
             Ok(Caller::new(key))
         }
         None => {
-            state.failed_auth.failed();
+            state.failed_auth.failed(address);
             Err(ApiError::unauthorized())
         }
     }

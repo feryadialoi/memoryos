@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::Caller;
+use crate::cloud;
 use crate::error::{ApiError, ApiResult};
 use crate::mcp;
 use crate::service::{
@@ -120,6 +121,8 @@ pub fn route_table() -> Vec<Route> {
         ),
         bearer("DELETE", "/v1/users/{user_id}/memory", delete(delete_user)),
         bearer("DELETE", "/v1/device", delete(web::disconnect_device)),
+        bearer("GET", "/v1/import", get(cloud::describe_import)),
+        bearer("POST", "/v1/import", post(cloud::import_rows)),
         bearer("GET", "/v1/insights", get(list_insights)),
         bearer("POST", "/v1/insights", post(write_insight)),
         bearer(

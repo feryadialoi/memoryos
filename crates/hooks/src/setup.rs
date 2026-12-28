@@ -24,7 +24,8 @@ const COMPOSE_FILE: &str = include_str!("../../../deploy/docker-compose.yml");
 const DEFAULT_PROJECT: &str = "memoryos";
 const DEFAULT_IMAGE: &str = "memoryos:local";
 const DEFAULT_PUBLISH: &str = "127.0.0.1:6366";
-const TENANT: &str = "local";
+/// The tenant `memoryos setup` creates its keys in.
+pub const LOCAL_TENANT: &str = "local";
 const POSTGRES_DIR_IN_CONTAINER: &str = "/var/lib/postgresql/data";
 /// Compose gets these from `.env`. A value in the user's shell would override the file.
 const ENV_KEYS: [&str; 5] = [
@@ -66,7 +67,7 @@ impl KeySpec {
             "key",
             "create",
             "--tenant",
-            TENANT,
+            LOCAL_TENANT,
             "--name",
             self.name,
             "--scopes",

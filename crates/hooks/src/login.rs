@@ -33,6 +33,67 @@ struct DeviceKeys {
     email: String,
 }
 
+/// Keys a person approved for this computer, which it does not use until they are kept.
+pub struct Login {
+    pub url: String,
+    keys: DeviceKeys,
+}
+
+impl Login {
+    /// Waits for the person to approve in the browser.
+    pub async fn begin(url: &str, open: bool) -> Result<Self, String> {
+        let keys = connect(url, open).await?;
+        Ok(Self {
+            url: url.to_owned(),
+            keys,
+        })
+    }
+
+    pub fn email(&self) -> &str {
+        &self.keys.email
+    }
+
+    pub fn admin_key(&self) -> &str {
+        &self.keys.admin_key
+    }
+
+    /// From here on every agent on this computer uses the account.
+    pub async fn keep(&self) -> Result<(), String> {
+        let env: Env<'_> = &process_env;
+        let before = credentials::load(env)?;
+        credentials::save(env, &after_login(before.clone(), &self.url, &self.keys))?;
+        // The keys of an account this computer was connected to before are of no more use here.
+        if let Some(old) = before.filter(|old| old.account.is_some()) {
+            if let Err(reason) = disconnect(&old).await {
+                eprintln!("The earlier login of this computer is still active: {reason}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Revokes the keys. This computer goes on as before.
+    pub async fn abandon(self) -> Result<(), String> {
+        let keys = after_login(None, &self.url, &self.keys);
+        disconnect(&keys).await
+    }
+}
+
+/// The address of the server to use: `url`, else the account this computer is logged in to, else
+/// the public one.
+pub fn account_url(url: Option<&str>) -> Result<String, String> {
+    if let Some(url) = url {
+        return config::server_url(url);
+    }
+    let stored = credentials::load(&process_env)?.filter(|stored| stored.account.is_some());
+    Ok(stored.map_or_else(|| CLOUD_URL.to_owned(), |stored| stored.url))
+}
+
+/// The email and review key of this computer's login, when it is logged in to that server.
+pub fn logged_in(url: &str) -> Result<Option<(String, String)>, String> {
+    let stored = credentials::load(&process_env)?.filter(|stored| stored.url == url);
+    Ok(stored.and_then(|stored| stored.account.zip(stored.admin_key)))
+}
+
 pub fn login(url: Option<&str>, agent: Option<Agent>, open: bool) -> Result<(), String> {
     let env: Env<'_> = &process_env;
     let url = config::server_url(url.unwrap_or(CLOUD_URL))?;
@@ -42,18 +103,10 @@ pub fn login(url: Option<&str>, agent: Option<Agent>, open: bool) -> Result<(), 
         None => Vec::new(),
     };
     let runtime = runtime()?;
-    let keys = runtime.block_on(connect(&url, open));
-    let connected = keys.and_then(|keys| {
-        let before = credentials::load(env)?;
-        let next = after_login(before.clone(), &url, &keys);
-        credentials::save(env, &next)?;
-        // The keys of an account this computer was connected to before are of no more use here.
-        if let Some(old) = before.filter(|old| old.account.is_some()) {
-            if let Err(reason) = runtime.block_on(disconnect(&old)) {
-                eprintln!("The earlier login of this computer is still active: {reason}");
-            }
-        }
-        Ok(keys.email)
+    let connected = runtime.block_on(async {
+        let login = Login::begin(&url, open).await?;
+        login.keep().await?;
+        Ok::<_, String>(login.keys.email)
     });
     // Reading the terminal may still block a thread. It must not keep the program running.
     runtime.shutdown_background();
@@ -226,7 +279,7 @@ where
         match &done {
             Ok(keys) => {
                 let text = format!(
-                    "This computer now uses the memory of {}. You can close this tab.",
+                    "This computer is connected to the memory of {}. You can close this tab.",
                     keys.email.replace(['<', '>', '&'], "")
                 );
                 answer(&mut stream, "200 OK", "Connected", &text).await;

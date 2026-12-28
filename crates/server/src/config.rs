@@ -21,6 +21,8 @@ pub struct Config {
     pub db_max_connections: u32,
     pub rate_limit_rps: u32,
     pub request_timeout: Duration,
+    /// `MEMORYOS_CLIENT_IP_HEADER`: the header in which a proxy on a private address names the client.
+    pub client_ip_header: Option<String>,
     /// `MEMORYOS_SINGLE_VALUED_PREDICATES`, a comma list that replaces the default list. A value
     /// with no names, such as `,`, turns the rule off.
     pub single_valued: SingleValued,
@@ -112,6 +114,7 @@ impl Config {
             bind: get("MEMORYOS_BIND").unwrap_or_else(|| DEFAULT_BIND.into()),
             db_max_connections: number(&get, "MEMORYOS_DB_MAX_CONNECTIONS", 20)?,
             rate_limit_rps: number(&get, "MEMORYOS_RATE_LIMIT_RPS", 100)?,
+            client_ip_header: get("MEMORYOS_CLIENT_IP_HEADER"),
             request_timeout: Duration::from_secs(number(
                 &get,
                 "MEMORYOS_REQUEST_TIMEOUT_SECS",

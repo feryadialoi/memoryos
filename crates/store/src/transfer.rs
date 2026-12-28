@@ -61,6 +61,14 @@ async fn delete_rows(tx: &mut PgConnection, table: &str, tenant: &str) -> Result
 const EXPORT_FORMAT: &str = "memoryos-export";
 const EXPORT_VERSION: u32 = 1;
 
+pub(crate) fn first_line() -> String {
+    json!({"format": EXPORT_FORMAT, "version": EXPORT_VERSION}).to_string()
+}
+
+pub(crate) fn last_line(counts: serde_json::Map<String, serde_json::Value>) -> String {
+    json!({"end": true, "counts": counts}).to_string()
+}
+
 impl PgStore {
     /// Sends everything the tenant holds, one JSON object per line, as of one moment. Stops quietly
     /// when the receiver is gone.
@@ -71,8 +79,7 @@ impl PgStore {
             .await
             .map_err(db)?;
         enter_tenant(&mut tx, &ctx.tenant).await?;
-        let head = json!({"format": EXPORT_FORMAT, "version": EXPORT_VERSION});
-        if lines.send(head.to_string()).await.is_err() {
+        if lines.send(first_line()).await.is_err() {
             return Ok(());
         }
         let mut counts = serde_json::Map::new();
@@ -102,9 +109,7 @@ impl PgStore {
             counts.insert(table.to_owned(), count.into());
         }
         // A closed receiver no longer matters: this was the last line.
-        let _ = lines
-            .send(json!({"end": true, "counts": counts}).to_string())
-            .await;
+        let _ = lines.send(last_line(counts)).await;
         Ok(())
     }
 }

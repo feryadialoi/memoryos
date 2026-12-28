@@ -34,10 +34,11 @@ use uuid::Uuid;
 
 pub use insight::InsightCommand;
 pub use install::Agent;
-pub use login::open_browser;
+pub use login::{account_url, logged_in, open_browser, Login};
 pub use page::PageCommand;
 pub use reflect::{ReflectArgs, Schedule};
 pub use setup::Reranker;
+pub use setup::LOCAL_TENANT;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {

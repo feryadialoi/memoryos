@@ -124,6 +124,11 @@ old image. **Not run** across a real schema change, since only one migration exi
 
 ## Backup and restore
 
+`deploy/backup.sh` does both halves for the Compose file of this repository: without an argument it
+writes a dump to `~/backups/memoryos` and keeps the newest 14, and `deploy/backup.sh check` restores the
+newest one into a throwaway container and prints its row counts. The rest of this section is the same by
+hand.
+
 The model cache needs no backup. It downloads again. `deploy/.env` is not in the database, so keep it
 safely. API keys are in the database as hashes, and existing tokens keep working after a restore.
 
@@ -254,6 +259,8 @@ In the Google Cloud console, create an OAuth client of type "Web application" wi
 
 - Someone cannot sign in: the server logs `sign-in failed` with the reason. The page says only whether
   sign-up is closed, the email is unverified, the attempt expired, or it failed.
+- Behind a proxy, set `MEMORYOS_CLIENT_IP_HEADER` to the header in which it names the client, or all
+  people share one budget for wrong keys and sign-ins.
 - Close sign-up in one step: set `MEMORYOS_SIGNUP=closed` and restart. Accounts that exist keep working.
 - Sign one person out everywhere and disconnect their computers:
 

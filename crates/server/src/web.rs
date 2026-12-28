@@ -27,8 +27,9 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::app::{AppState, MAX_BODY_BYTES};
-use crate::auth::{key_token, Caller};
+use crate::auth::{client_address, key_token, Caller};
 use crate::error::{ApiError, ApiResult};
+use crate::rate_limit::AddressLimiter;
 use crate::routes::{ApiJson, ApiPath, ApiQuery};
 use crate::ui;
 
@@ -42,6 +43,8 @@ pub struct Web {
     pub accounts: Arc<Accounts>,
     /// The public URL is https, so cookies are Secure.
     pub secure: bool,
+    /// Requests of people nobody knows yet, per client address.
+    pub sign_ins: Arc<AddressLimiter>,
 }
 
 /// `served` holds every route of the API, without the API key check.
@@ -67,6 +70,7 @@ pub fn router(state: &AppState, web: Web, served: Router<AppState>) -> Router<Ap
         .route("/auth/google/callback", get(finish_sign_in))
         .route("/auth/cli/authorize", get(ask_device).post(approve_device))
         .route("/auth/cli/token", post(connect_device))
+        .route_layer(from_fn(limit_sign_ins))
         .merge(signed_in)
         .merge(ui::assets(ui::cloud_index()))
         .layer(Extension(web))
@@ -138,6 +142,17 @@ async fn require_session(
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(response)
+}
+
+async fn limit_sign_ins(
+    Extension(web): Extension<Web>,
+    request: Request,
+    next: Next,
+) -> ApiResult<Response> {
+    web.sign_ins
+        .take(client_address(&request))
+        .map_err(|wait| ApiError::rate_limited(wait.as_secs_f64().ceil().max(1.0) as u64))?;
+    Ok(next.run(request).await)
 }
 
 async fn require_page_header(request: Request, next: Next) -> ApiResult<Response> {

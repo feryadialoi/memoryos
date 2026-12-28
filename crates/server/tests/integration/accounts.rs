@@ -16,16 +16,16 @@ const SECRET_WORD: &str = "zanzibar";
 const VERIFIER: &str = "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv";
 const STATE: &str = "sssssssssssssssssssssssssssssssssssssssssss";
 
-struct Setup {
+pub struct Setup {
     google: GoogleStub,
-    server: Server,
+    pub server: Server,
     http: reqwest::Client,
-    db: PgPool,
+    pub db: PgPool,
 }
 
 /// One browser's cookies.
 #[derive(Default, Clone)]
-struct Browser {
+pub struct Browser {
     cookies: Vec<(String, String)>,
 }
 
@@ -44,11 +44,11 @@ impl Reply {
 }
 
 impl Setup {
-    async fn open() -> Self {
+    pub async fn open() -> Self {
         Self::with(&[("MEMORYOS_SIGNUP", "open")]).await
     }
 
-    async fn with(extra: &[(&str, &str)]) -> Self {
+    pub async fn with(extra: &[(&str, &str)]) -> Self {
         let google = GoogleStub::start("127.0.0.1:0").await;
         let mut env = vec![
             ("MEMORYOS_PUBLIC_URL", "http://localhost:6366"),
@@ -157,14 +157,14 @@ impl Setup {
         self.come_back(browser, back).await
     }
 
-    async fn sign_in(&self, person: &Person) -> Browser {
+    pub async fn sign_in(&self, person: &Person) -> Browser {
         let mut browser = Browser::default();
         let reply = self.try_sign_in(&mut browser, person, Flaw::None).await;
         assert_eq!(reply.location, "/", "{}", reply.text);
         browser
     }
 
-    async fn account(&self, browser: &mut Browser) -> Value {
+    pub async fn account(&self, browser: &mut Browser) -> Value {
         let reply = self.page(browser, "GET", "/account", None).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
         reply.json()
@@ -207,7 +207,7 @@ impl Setup {
             .await
     }
 
-    async fn device(&self, browser: &mut Browser) -> (Key, Key) {
+    pub async fn device(&self, browser: &mut Browser) -> (Key, Key) {
         let code = self.device_code(browser).await;
         let (status, keys) = self.collect(&code, VERIFIER).await;
         assert_eq!(status, StatusCode::OK, "{keys}");
@@ -218,7 +218,7 @@ impl Setup {
         (key("agent_key"), key("admin_key"))
     }
 
-    async fn count(&self, query: String) -> i64 {
+    pub async fn count(&self, query: String) -> i64 {
         sqlx::query_scalar(AssertSqlSafe(query))
             .fetch_one(&self.db)
             .await
@@ -242,7 +242,7 @@ impl Setup {
     }
 }
 
-fn tenant_of(account: &Value) -> String {
+pub fn tenant_of(account: &Value) -> String {
     let id: Uuid = uuid_at(account, "/user/id");
     memoryos_accounts::personal_tenant(id)
 }

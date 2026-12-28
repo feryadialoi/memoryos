@@ -18,3 +18,5 @@ pub use types::*;
 
 /// Embedding width fixed by both backend schemas. See ADR 0003.
 pub const EMBEDDING_DIMS: usize = 384;
+/// The model whose vectors are stored. Vectors of another model cannot be compared with them.
+pub const EMBEDDING_MODEL: &str = "intfloat/multilingual-e5-small";

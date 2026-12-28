@@ -119,3 +119,11 @@ Accounts (ADR 0010, specs/accounts.md):
 - Postgres migration 0008 adds five tables and three nullable columns on `api_keys`, and lets the owner
   of `audit_events` pass its row-level security. Rollback is in the runbook.
 - `DELETE /v1/device` added. `credentials.json` gains the optional `account` and `previous`.
+
+Cloud (ADR 0011, specs/cloud-import.md):
+
+- `MemoryStore` is unchanged. `Store` gains `import_rows` and `count_rows`, and `export_tenant` works on
+  SQLite too. Core gains `EMBEDDING_MODEL`. No migration.
+- `GET` and `POST /v1/import` added. Wrong tokens and sign-ins are limited per client address, no longer
+  for the whole server.
+- `deploy/nginx/memoryos.conf` and `deploy/backup.sh` added.

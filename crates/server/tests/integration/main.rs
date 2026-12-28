@@ -16,6 +16,7 @@ mod google_stub;
 mod accounts;
 mod api;
 mod authorization;
+mod cloud;
 mod common;
 mod contract;
 mod insights;

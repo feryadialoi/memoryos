@@ -493,8 +493,9 @@ T34 to T36.
 Limits: request body 1 MiB, commit content 100000 chars, 50 scopes per request, 100 requests per
 second per key by default. Entity names and idempotency keys 512 chars, entity kinds 64. A fact's
 `valid_from` at most 1 day ahead. Block `max_chars` at most 100000, with the latest 100 versions kept
-and returned. Tokens matching no key share one budget per process, a burst of 100 refilling at 20 per
-second, and then get 429 before the database is read, except tokens that have worked since start.
+and returned. Tokens matching no key share one budget per client address, a burst of 100 refilling at 20 per
+second, and then get 429 before the database is read, except tokens that have worked since start. Sign-ins
+and `memoryos login` have a budget per client address too, 60 at once and one a second.
 `POST /mcp` exposes the MCP tools in section 3 under the same authorization. It supports clients on
 MCP revision 2026-07-28 and earlier, and rejects any `Origin` that is not localhost. It has no CORS
 layer, so browser clients on other origins are not supported.
@@ -536,6 +537,7 @@ The environment wins. A missing file is no settings; one that cannot be read sto
 | `MEMORYOS_GOOGLE_CLIENT_ID`, `MEMORYOS_GOOGLE_CLIENT_SECRET` | unset | A Google OAuth client whose redirect URI is `<public URL>/auth/google/callback` |
 | `MEMORYOS_SIGNUP` | `closed` | `open` lets anyone with a Google account create one. `closed` lets only the addresses in the next line. Existing accounts can always sign in |
 | `MEMORYOS_SIGNUP_EMAILS` | none | Comma list of addresses that may create an account while sign-up is closed |
+| `MEMORYOS_CLIENT_IP_HEADER` | unset | Header in which a proxy names the client, such as `X-Real-IP`. Used only for connections from a private address. Without it, limits per address see the proxy as one client |
 | `MEMORYOS_OIDC_ISSUER` | `https://accounts.google.com` | For tests with a stand-in for Google |
 
 The reranker loads after the embedder. It never stops the server from starting: until it has loaded, or

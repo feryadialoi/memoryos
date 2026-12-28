@@ -9,7 +9,7 @@ use memoryos_core::{
 };
 use uuid::Uuid;
 
-use crate::{PgStore, SqliteStore};
+use crate::{Imported, PgStore, SqliteStore};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Backend {
@@ -114,16 +114,35 @@ impl Store {
         dispatch!(self, repair_graph(ctx, dry_run))
     }
 
-    /// Sends everything the tenant holds, one JSON object per line. Postgres only, as accounts are.
+    /// Sends everything the tenant holds, one JSON object per line.
     pub async fn export_tenant(
         &self,
         ctx: &RequestContext,
         lines: tokio::sync::mpsc::Sender<String>,
     ) -> Result<()> {
+        dispatch!(self, export_tenant(ctx, lines))
+    }
+
+    /// Stores rows another MemoryOS exported. Postgres only, as accounts are.
+    pub async fn import_rows(
+        &self,
+        ctx: &RequestContext,
+        table: &str,
+        rows: Vec<serde_json::Value>,
+    ) -> Result<Imported> {
+        self.postgres()?.import_rows(ctx, table, rows).await
+    }
+
+    /// Rows of the tenant per table. Postgres only, as accounts are.
+    pub async fn count_rows(&self, ctx: &RequestContext) -> Result<Vec<(&'static str, i64)>> {
+        self.postgres()?.count_rows(ctx).await
+    }
+
+    fn postgres(&self) -> Result<&PgStore> {
         match self {
-            Self::Postgres(store) => store.export_tenant(ctx, lines).await,
+            Self::Postgres(store) => Ok(store),
             Self::Sqlite(_) => Err(memoryos_core::Error::InvalidInput(
-                "an export needs Postgres".into(),
+                "an import needs Postgres".into(),
             )),
         }
     }

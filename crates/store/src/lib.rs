@@ -14,6 +14,7 @@ use uuid::Uuid;
 mod backend;
 mod facts;
 mod graph;
+mod import;
 mod insight_rules;
 mod insights;
 mod links;
@@ -26,6 +27,7 @@ mod transfer;
 mod validate;
 
 pub use backend::{Backend, Store};
+pub use import::{Imported, FACT_LINKS};
 pub use sqlite::SqliteStore;
 pub use transfer::{delete_tenant, TENANT_TABLES};
 

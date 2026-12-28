@@ -18,7 +18,7 @@ use uuid::Uuid;
 use crate::auth::{generate_token, hash_token, validate_pattern};
 use crate::config::{database_from_env, Config};
 use crate::reranker::RerankerCommand;
-use crate::{app, reranker, telemetry, tui, ui};
+use crate::{app, cloud, reranker, telemetry, tui, ui};
 
 const ADMIN_DB_CONNECTIONS: u32 = 2;
 /// Blocking tasks cannot be cancelled, and a stalled model download is one. Past this the process
@@ -57,6 +57,9 @@ pub enum Command {
     /// Maintain the links between remembered people and things.
     #[command(subcommand)]
     Graph(GraphCommand),
+    /// Move the memory of this computer to an account.
+    #[command(subcommand)]
+    Cloud(CloudCommand),
     /// Open a local page to see and review what is remembered. Keeps running until Ctrl+C.
     Ui {
         /// Local port. Falls back to a free one when the default is taken.
@@ -105,6 +108,23 @@ pub enum GraphCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum CloudCommand {
+    /// Copy everything this computer's own server remembers into your account, then let the agents
+    /// here use the account. Nothing on this computer is deleted. Running it again is safe.
+    Import {
+        /// Address of the server. The default is the one this computer is logged in to, else the
+        /// public one.
+        url: Option<String>,
+        /// The tenant of the local memory.
+        #[arg(long, default_value = memoryos_hooks::LOCAL_TENANT)]
+        tenant: String,
+        /// Print the address to approve a login at without opening a browser.
+        #[arg(long)]
+        no_open: bool,
+    },
+}
+
 pub fn dispatch(cli: Cli) -> Result<(), String> {
     match cli.command {
         Command::Serve => serve(),
@@ -123,13 +143,18 @@ pub fn dispatch(cli: Cli) -> Result<(), String> {
         }) => block_on(create_key(tenant, name, scopes, max_trust, admin)),
         Command::Key(KeyCommand::Revoke { id }) => block_on(revoke_key(id)),
         Command::Graph(GraphCommand::Repair { dry_run }) => block_on(repair_graph(dry_run)),
+        Command::Cloud(CloudCommand::Import {
+            url,
+            tenant,
+            no_open,
+        }) => cloud::import(url.as_deref(), &tenant, !no_open),
         Command::Ui { port, no_open } => block_on(ui::run(port, !no_open)),
         Command::Tui => tui::run(),
         Command::Client(command) => memoryos_hooks::run(command),
     }
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime, String> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -188,7 +213,7 @@ async fn wait_for_signal() {
     }
 }
 
-async fn admin_store() -> Result<Arc<Store>, String> {
+pub(crate) async fn admin_store() -> Result<Arc<Store>, String> {
     let (backend, url) = database_from_env()?;
     Store::connect(backend, &url, ADMIN_DB_CONNECTIONS)
         .await

@@ -75,8 +75,14 @@ impl User {
     }
 }
 
+const PERSONAL_TENANT_PREFIX: &str = "u_";
+
 pub fn personal_tenant(user: Uuid) -> String {
-    format!("u_{}", user.simple())
+    format!("{PERSONAL_TENANT_PREFIX}{}", user.simple())
+}
+
+pub fn is_personal_tenant(tenant: &str) -> bool {
+    tenant.starts_with(PERSONAL_TENANT_PREFIX)
 }
 
 /// The person behind a request, and the session it came with.

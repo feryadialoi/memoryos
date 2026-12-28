@@ -175,7 +175,8 @@ memoryos logout                                          # returns to the connec
 
 Without an address, `memoryos login` uses `https://memoryos.feryadi.dev`. Open the server's address in
 a browser to see your memory, the computers and browsers that are connected, a download of everything,
-and a way to delete the account. Setting up such a server is in the [runbook](docs/runbook.md#accounts).
+and a way to delete the account. Already have a memory on this computer? `memoryos cloud import` copies it
+into your account with its whole history. Setting up such a server is in the [runbook](docs/runbook.md#accounts).
 
 ### With a Claude Agent SDK harness
 

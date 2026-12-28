@@ -32,13 +32,13 @@ fn command(env: &[(String, String)], args: &[&str]) -> Command {
     command
 }
 
-struct Output {
-    success: bool,
-    stdout: String,
-    stderr: String,
+pub struct Output {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
 }
 
-async fn run(env: &[(String, String)], args: &[&str]) -> Output {
+pub async fn run(env: &[(String, String)], args: &[&str]) -> Output {
     let output = tokio::time::timeout(Duration::from_secs(60), command(env, args).output())
         .await
         .expect("the command should finish")
@@ -59,7 +59,7 @@ async fn free_port() -> u16 {
     listener.local_addr().expect("address").port()
 }
 
-async fn create_key(database_url: &str, tenant: &str, extra: &[&str]) -> String {
+pub async fn create_key(database_url: &str, tenant: &str, extra: &[&str]) -> String {
     let mut args = vec![
         "key",
         "create",
@@ -78,14 +78,14 @@ async fn create_key(database_url: &str, tenant: &str, extra: &[&str]) -> String 
     output.stdout.trim().to_owned()
 }
 
-struct Running {
+pub struct Running {
     child: Child,
-    url: String,
+    pub url: String,
     http: reqwest::Client,
 }
 
 impl Running {
-    async fn start(mut env: Vec<(String, String)>, args: &[&str]) -> Self {
+    pub async fn start(mut env: Vec<(String, String)>, args: &[&str]) -> Self {
         let port = free_port().await;
         env.push(("MEMORYOS_BIND".to_owned(), format!("127.0.0.1:{port}")));
         let child = command(&env, args).spawn().expect("start the server");

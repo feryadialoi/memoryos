@@ -1,6 +1,7 @@
 //! Builds the service from configuration and runs it until shutdown.
 
 use std::future::IntoFuture;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::config::{Config, RerankerMode};
 use crate::error::ApiError;
-use crate::rate_limit::{FailedAuthLimiter, RateLimiter};
+use crate::rate_limit::{AddressLimiter, FailedAuthLimiter, RateLimiter, SIGN_IN};
 use crate::readiness::{warm_up, warm_up_embedder, ModelReadiness, WarmUpTiming};
 use crate::service::Services;
 use crate::telemetry::Metrics;
@@ -36,6 +37,8 @@ pub struct AppState {
     pub(crate) metrics: Metrics,
     pub(crate) limiter: Arc<RateLimiter>,
     pub(crate) failed_auth: Arc<FailedAuthLimiter>,
+    /// The header in which the proxy names the client.
+    pub(crate) client_ip_header: Option<String>,
     pub(crate) readiness: Arc<ModelReadiness>,
     pub(crate) reranker_readiness: Arc<ModelReadiness>,
     /// The model this server reranks with, `None` when reranking is off.
@@ -138,6 +141,7 @@ pub async fn serve(
                 .map(Arc::new)
                 .map_err(|e| format!("cannot set up accounts: {e}"))?,
             secure: settings.secure,
+            sign_ins: Arc::new(AddressLimiter::new(SIGN_IN)),
         }),
         None => None,
     };
@@ -147,6 +151,7 @@ pub async fn serve(
         metrics,
         limiter: Arc::new(RateLimiter::new(config.rate_limit_rps)),
         failed_auth: Arc::new(FailedAuthLimiter::new()),
+        client_ip_header: config.client_ip_header,
         readiness,
         reranker_readiness,
         reranker_model,
@@ -204,6 +209,10 @@ pub fn build_router(state: AppState) -> Router {
             state.clone(),
             crate::middleware::observe,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::client_address::identify,
+        ))
         .with_state(state)
 }
 
@@ -220,8 +229,11 @@ async fn serve_http(
     shutdown: CancellationToken,
 ) -> Result<(), String> {
     let stopping = shutdown.clone();
-    let server = axum::serve(listener, router)
-        .with_graceful_shutdown(async move { stopping.cancelled().await });
+    let server = axum::serve(
+        listener,
+        router.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move { stopping.cancelled().await });
     let drain_expired = async {
         shutdown.cancelled().await;
         tokio::time::sleep(DRAIN_TIMEOUT).await;
