@@ -639,7 +639,7 @@ paths:
                 embedding_model: { type: string }
                 table:
                   type: string
-                  description: A table of the export, or `fact_links` after all facts
+                  description: A table of the export, `fact_links` after all facts, or `graph` without rows at the end
                 rows:
                   type: array
                   items: { type: object, additionalProperties: true }

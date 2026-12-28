@@ -28,7 +28,7 @@ mod transfer;
 mod validate;
 
 pub use backend::{Backend, Store};
-pub use import::{Imported, FACT_LINKS};
+pub use import::{Imported, FACT_LINKS, GRAPH};
 pub use sqlite::SqliteStore;
 pub use transfer::{delete_tenant, TENANT_TABLES};
 

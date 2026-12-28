@@ -36,6 +36,11 @@ truth after the move, and the data on the computer is never deleted by it.
     token, then it is answered as usual.
 - R-009: On https, every answer tells the browser to use only https (HSTS).
 - R-010: The VPS writes a database dump every day, keeps 14, and a script proves that a dump restores.
+- R-011: An import ends with the graph repaired in the account (`specs/graph-links.md` R-009), so a
+  memory from a computer that never ran `memoryos graph repair` arrives with its links and without
+  things stored twice. The person runs nothing for it.
+  - AC-011: Given a memory without mentions and with one thing stored as project and tool, when it is
+    imported, once or twice, then the account holds the mentions and one entity.
 
 ## Out of scope
 

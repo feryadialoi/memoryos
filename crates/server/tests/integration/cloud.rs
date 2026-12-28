@@ -549,3 +549,35 @@ async fn one_address_cannot_spend_the_budget_of_another() {
         .send();
     assert_eq!(new.await.expect("send").status(), StatusCode::OK);
 }
+
+/// As on a computer whose memory is older than mentions and that never ran `memoryos graph repair`.
+// spec: cloud-import.R-011 cloud-import.AC-011
+#[tokio::test(flavor = "multi_thread")]
+async fn a_memory_that_was_never_repaired_arrives_linked() {
+    let (computer, cloud) = (Computer::new(Backend::Postgres).await, Cloud::new().await);
+    computer.fill().await;
+    let store = computer.store().await;
+    let repaired = rows(&store, "local").await;
+    assert!(repaired.contains_key("fact_mentions"));
+
+    let url = &computer.env.iter().find(|(key, _)| key == "DATABASE_URL");
+    let db = sqlx::PgPool::connect(&url.expect("url").1)
+        .await
+        .expect("connect");
+    for sql in [
+        "DELETE FROM fact_mentions",
+        "INSERT INTO entities (id, tenant, scope, kind, name, normalized_name, embedding, linked) \
+         SELECT gen_random_uuid(), tenant, scope, 'tool', name, normalized_name, embedding, true \
+         FROM entities WHERE normalized_name = 'the engine'",
+    ] {
+        let done = sqlx::query(sql).execute(&db).await.expect("sql");
+        assert!(done.rows_affected() > 0, "{sql}");
+    }
+
+    computer.log_in(&cloud.setup.server.url, &cloud.admin);
+    for _ in 0..2 {
+        let done = computer.import().await;
+        assert!(done.success, "{}{}", done.stdout, done.stderr);
+        assert_eq!(cloud.rows().await, repaired, "{}", done.stdout);
+    }
+}

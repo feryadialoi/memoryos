@@ -126,6 +126,7 @@ Cloud (ADR 0011, specs/cloud-import.md):
   SQLite too. Core gains `EMBEDDING_MODEL`. No migration.
 - `GET` and `POST /v1/import` added. Wrong tokens and sign-ins are limited per client address, no longer
   for the whole server.
+- An import ends with the graph repaired in the account: `POST /v1/import` takes the table `graph`.
 - `deploy/nginx/memoryos.conf` and `deploy/backup.sh` added.
 
 Teams (ADR 0012, specs/teams.md):
