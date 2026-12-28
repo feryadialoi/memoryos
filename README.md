@@ -759,12 +759,12 @@ These are goals, not measured results:
 
 Requires Rust 1.94+ and Docker for PostgreSQL integration tests. SQLite integration tests use local
 temporary files and need no Docker. Do not use `cargo test --all-features`, which downloads the
-embedding model. The test feature list is in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+embedding model. The test feature list is in [`scripts/check.sh`](scripts/check.sh).
 
 ```bash
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --features memoryos-store/integration,memoryos-store/integration-sqlite,memoryos-ingest/integration,memoryos-ingest/integration-sqlite,memoryos-retrieve/integration,memoryos-retrieve/integration-sqlite,memoryos-eval/integration,memoryos-server/integration,memoryos-server/integration-sqlite,memoryos-hooks/integration
+scripts/check.sh        # format, clippy, and every test program, three at a time, as CI does
+scripts/check.sh lint   # or only one of the two
+scripts/check.sh test
 cargo deny check
 ```
 

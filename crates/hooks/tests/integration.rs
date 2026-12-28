@@ -41,6 +41,11 @@ fn unique(prefix: &str) -> String {
 fn binary() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY.get_or_init(|| {
+        // Built already, as `scripts/check.sh` does. Building it here compiles the server again,
+        // because Cargo picks other features for one package than for the workspace.
+        if let Some(built) = std::env::var_os("MEMORYOS_TEST_BINARY") {
+            return built.into();
+        }
         // The test runs from <target>/debug/deps, or, in newer Cargo's build directory layout, from
         // deeper under <target>/debug/build. Cargo marks the target directory with CACHEDIR.TAG.
         let exe = std::env::current_exe().expect("test path");
@@ -127,6 +132,7 @@ async fn start_postgres() -> String {
 /// Runs `action` when this test binary exits, however it exits.
 #[allow(clippy::zombie_processes)] // The child must outlive this process, so it is never waited on.
 fn reap_on_exit(action: &str) {
+    use std::os::unix::process::CommandExt as _;
     let script = format!(
         "while kill -0 {pid} 2>/dev/null; do sleep 1; done; {action}",
         pid = std::process::id()
@@ -136,6 +142,8 @@ fn reap_on_exit(action: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        // In a group of its own: ending the shell that ran the tests must not end the clean-up too.
+        .process_group(0)
         .spawn()
         .expect("spawn reaper");
 }

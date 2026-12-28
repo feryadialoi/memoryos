@@ -133,6 +133,7 @@ async fn connect_admin(url: &str) -> PgPool {
 /// Removes the container when this test binary exits, however it exits.
 #[allow(clippy::zombie_processes)] // The child must outlive this process, so it is never waited on.
 fn reap_on_exit(container_id: &str) {
+    use std::os::unix::process::CommandExt as _;
     let script = format!(
         "while kill -0 {pid} 2>/dev/null; do sleep 1; done; docker rm -f {container_id}",
         pid = std::process::id()
@@ -142,6 +143,8 @@ fn reap_on_exit(container_id: &str) {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        // In a group of its own: ending the shell that ran the tests must not end the clean-up too.
+        .process_group(0)
         .spawn()
         .expect("spawn reaper");
 }
@@ -282,6 +285,8 @@ pub fn test_env(database_url: &str) -> Vec<(String, String)> {
         ("DATABASE_URL", database_url),
         ("MEMORYOS_TEST_EMBEDDER", "0"),
         ("MEMORYOS_DB_MAX_CONNECTIONS", "8"),
+        // Many tests run at once, so one request can take long. Tests of the limit set their own.
+        ("MEMORYOS_REQUEST_TIMEOUT_SECS", "120"),
     ])
 }
 
@@ -427,7 +432,11 @@ impl Server {
     }
 
     pub fn sdk(&self, key: &Key) -> MemoryOs {
-        MemoryOs::new(&self.url, &key.token, Options::default()).expect("sdk client")
+        let options = Options {
+            timeout: Duration::from_secs(120),
+            ..Options::default()
+        };
+        MemoryOs::new(&self.url, &key.token, options).expect("sdk client")
     }
 
     /// Sends one request and returns status, headers and the body parsed as JSON, or null.

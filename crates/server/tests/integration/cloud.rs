@@ -524,14 +524,21 @@ async fn one_address_cannot_spend_the_budget_of_another() {
     };
     // 100 at once and 20 a second for tokens, 60 and 1 for sign-ins.
     for (path, answer) in [("/v1/scopes", 401), ("/auth/google/login", 303)] {
+        // Many at a time: one after another, a slow machine would never be faster than the refill.
         let mut limited = false;
-        for _ in 0..400 {
-            let status = get(path, "203.0.113.7").await.expect("send").status();
-            limited = status == StatusCode::TOO_MANY_REQUESTS;
+        for _ in 0..20 {
+            let calls = (0..200).map(|_| get(path, "203.0.113.7"));
+            for sent in futures_util::future::join_all(calls).await {
+                let status = sent.expect("send").status();
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    limited = true;
+                } else {
+                    assert_eq!(status, answer, "{path}");
+                }
+            }
             if limited {
                 break;
             }
-            assert_eq!(status, answer, "{path}");
         }
         assert!(limited, "{path}");
         let other = get(path, "203.0.113.8").await.expect("send");

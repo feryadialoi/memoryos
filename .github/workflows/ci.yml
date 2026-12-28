@@ -16,10 +16,19 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Lint and test share no compiled code (clippy only checks), so they run side by side. Both use the
+  # script a person runs. Only main saves a cache, which every branch can read.
   checks:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, test]
+    name: ${{ matrix.part }}
     # ONNX Runtime needs glibc 2.38 or newer. Ubuntu 24.04 has 2.39.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-11-06
@@ -27,17 +36,16 @@ jobs:
           toolchain: 1.95.0
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      # Not --all-features: that enables integration-local, which downloads a 481 MB model.
-      # Integration tests start pgvector/pgvector:pg17 through Docker, and the eval harness starts
-      # wiremock/wiremock:3.3.1 as a fake MemoryOS server.
-      - name: Test
-        run: >-
-          cargo test --workspace --locked --no-fail-fast
-          --features memoryos-store/integration,memoryos-store/integration-sqlite,memoryos-ingest/integration,memoryos-ingest/integration-sqlite,memoryos-retrieve/integration,memoryos-retrieve/integration-sqlite,memoryos-eval/integration,memoryos-server/integration,memoryos-server/integration-sqlite,memoryos-hooks/integration
+        with:
+          key: ${{ matrix.part }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The tests start these containers. Fetched while the code compiles.
+      - name: Test images
+        if: matrix.part == 'test'
+        run: |
+          nohup docker pull --quiet pgvector/pgvector:pg17 > /dev/null 2>&1 &
+          nohup docker pull --quiet wiremock/wiremock:3.3.1 > /dev/null 2>&1 &
+      - run: scripts/check.sh ${{ matrix.part }}
 
   deny:
     runs-on: ubuntu-24.04
@@ -48,7 +56,9 @@ jobs:
         with:
           command: check
 
+  # On main, deploy.yml builds the image of the same commit.
   image:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
