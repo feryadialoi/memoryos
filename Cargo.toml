@@ -44,3 +44,15 @@ strip = "none"
 
 [profile.dev.build-override]
 strip = "none"
+
+# Builds and links faster, in a much smaller target folder. A panic still names its file and line. For
+# a debugger set CARGO_PROFILE_DEV_DEBUG=full. Not per package: that brings the macOS problem back.
+[profile.dev]
+debug = false
+
+# The stand-in for Google in the server's tests makes RSA keys, which takes seconds unoptimized.
+[profile.dev.package.rsa]
+opt-level = 3
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 3

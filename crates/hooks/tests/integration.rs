@@ -41,6 +41,11 @@ fn unique(prefix: &str) -> String {
 fn binary() -> &'static Path {
     static BINARY: OnceLock<PathBuf> = OnceLock::new();
     BINARY.get_or_init(|| {
+        // Built already, as `scripts/check.sh` does. Building it here compiles the server again,
+        // because Cargo picks other features for one package than for the workspace.
+        if let Some(built) = std::env::var_os("MEMORYOS_TEST_BINARY") {
+            return built.into();
+        }
         // The test runs from <target>/debug/deps, or, in newer Cargo's build directory layout, from
         // deeper under <target>/debug/build. Cargo marks the target directory with CACHEDIR.TAG.
         let exe = std::env::current_exe().expect("test path");
