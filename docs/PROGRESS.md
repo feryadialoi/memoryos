@@ -127,3 +127,9 @@ Cloud (ADR 0011, specs/cloud-import.md):
 - `GET` and `POST /v1/import` added. Wrong tokens and sign-ins are limited per client address, no longer
   for the whole server.
 - `deploy/nginx/memoryos.conf` and `deploy/backup.sh` added.
+
+Teams (ADR 0012, specs/teams.md):
+
+- `MemoryStore` is unchanged. `Retriever` gains `recall_across` and `candidates_across`.
+- Postgres migration 0009 adds `teams`, `team_members` and `team_invites`. Rollback is in the runbook.
+- Recall, candidates and `GET /v1/insights` gain `scopes_skipped`, left out when empty.

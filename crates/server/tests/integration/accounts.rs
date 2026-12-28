@@ -29,16 +29,16 @@ pub struct Browser {
     cookies: Vec<(String, String)>,
 }
 
-struct Reply {
-    status: StatusCode,
+pub struct Reply {
+    pub status: StatusCode,
     location: String,
     cookies: Vec<String>,
     csp: String,
-    text: String,
+    pub text: String,
 }
 
 impl Reply {
-    fn json(&self) -> Value {
+    pub fn json(&self) -> Value {
         serde_json::from_str(&self.text).unwrap_or(Value::Null)
     }
 }
@@ -112,13 +112,13 @@ impl Setup {
         }
     }
 
-    async fn get(&self, browser: &mut Browser, path: &str) -> Reply {
+    pub async fn get(&self, browser: &mut Browser, path: &str) -> Reply {
         let request = self.http.get(format!("{}{path}", self.server.url));
         self.send(browser, request).await
     }
 
     /// As the page calls it, with its header.
-    async fn page(
+    pub async fn page(
         &self,
         browser: &mut Browser,
         method: &str,
@@ -225,7 +225,7 @@ impl Setup {
             .expect("count")
     }
 
-    async fn rows_of(&self, tenant: &str) -> Vec<(String, i64)> {
+    pub async fn rows_of(&self, tenant: &str) -> Vec<(String, i64)> {
         let mut rows = Vec::new();
         for table in memoryos_store::TENANT_TABLES {
             let query = format!("SELECT count(*) FROM {table} WHERE tenant = '{tenant}'");
@@ -247,7 +247,7 @@ pub fn tenant_of(account: &Value) -> String {
     memoryos_accounts::personal_tenant(id)
 }
 
-fn source(fact: &Uuid) -> Value {
+pub fn source(fact: &Uuid) -> Value {
     json!({"kind": "fact", "id": fact})
 }
 

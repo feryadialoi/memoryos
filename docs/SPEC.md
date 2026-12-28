@@ -40,6 +40,7 @@ Retriever::new(store: Arc<dyn MemoryStore>, embedder: Arc<dyn Embedder>) -> Self
 Retriever::with_reranker(self, reranker: Arc<dyn Reranker>, top: usize) -> Self   // recall only
 Retriever::recall(&self, ctx: &RequestContext, req: RecallRequest) -> Result<RecallResponse>
 Retriever::candidates(&self, ctx: &RequestContext, scopes: &[Scope], statement: &str, limit: i64) -> Result<Vec<ScoredFact>>
+Retriever::recall_across, candidates_across   // the same over several memories: parts: &[Part { ctx, scopes }]
 Retriever::candidates_with_embedding(&self, ctx: &RequestContext, scopes: &[Scope], statement: &str, embedding: &[f32], limit: i64) -> Result<Vec<ScoredFact>>
 pub struct RecallRequest { scopes: Vec<Scope>, query: String, limit: i64, as_of: Option<DateTime<Utc>>, known_at: Option<DateTime<Utc>> }
 pub struct RecallResponse { facts: Vec<ScoredFact> }
@@ -291,6 +292,11 @@ AND (invalidated_at IS NULL OR invalidated_at > K)
   tenant `u_<id>`. `memoryos login` gives a computer two keys for it: one with `max_trust` `agent`, and
   one with `is_admin` and `max_trust` `system`. A browser session acts with the rights of the second
   key, limited to the operations of `memoryos ui`. `memoryos_app` has no rights on the account tables.
+- Teams (`specs/teams.md`, ADR 0012): a person's key also reaches `shared:team.<slug>` of each team the
+  person is in, when its scopes allow that space. The team is the tenant `t_<id>`. There a member's key
+  has `max_trust` at most `agent` and no `is_admin`, and an owner's or admin's keeps its own. A recall,
+  a candidates request and `GET /v1/insights` leave out teams the person is not in and name them in
+  `scopes_skipped`, unless they name nothing else. Every other request for such a team is a 403.
 
 ## 7. Retrieval
 

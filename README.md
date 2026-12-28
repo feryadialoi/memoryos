@@ -178,6 +178,18 @@ a browser to see your memory, the computers and browsers that are connected, a d
 and a way to delete the account. Already have a memory on this computer? `memoryos cloud import` copies it
 into your account with its whole history. Setting up such a server is in the [runbook](docs/runbook.md#accounts).
 
+### Share a memory with a team
+
+On a server with accounts, "New team" in the browser makes a memory that several people and their agents
+share. Invite people with a link, then name the team in a project's `.memoryos.toml`:
+
+```toml
+spaces = ["team.praja"]
+```
+
+Agents in that project now also read the team's memory, and save to it as `shared:team.praja`. What an
+agent saves there waits until an owner or admin approves it. Everyone's own memory stays private.
+
 ### With a Claude Agent SDK harness
 
 A custom harness built on the Claude Agent SDK runs the same engine as Claude Code, so it uses

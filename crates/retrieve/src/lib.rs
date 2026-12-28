@@ -2,6 +2,7 @@
 //! Recall also searches sections of current pages and active insights, each ranked apart from facts.
 //! See docs/SPEC.md sections 2, 7, 8 and 14.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -108,6 +109,22 @@ pub struct RecallResponse {
     pub insights_skipped: Option<&'static str>,
 }
 
+/// One memory to search: a tenant and the scopes in it.
+#[derive(Debug, Clone)]
+pub struct Part {
+    pub ctx: RequestContext,
+    pub scopes: Vec<Scope>,
+}
+
+impl Part {
+    fn one(ctx: &RequestContext, scopes: &[Scope]) -> [Self; 1] {
+        [Self {
+            ctx: ctx.clone(),
+            scopes: scopes.to_vec(),
+        }]
+    }
+}
+
 /// What `ranked` found: facts, and the lists recall returns beside them.
 struct Ranked {
     facts: Vec<ScoredFact>,
@@ -161,7 +178,17 @@ impl Retriever {
 
     /// Ranked facts at the time the request asks about.
     pub async fn recall(&self, ctx: &RequestContext, req: RecallRequest) -> Result<RecallResponse> {
-        let limit = validate(&req.scopes, &req.query, req.limit)?;
+        self.recall_across(&Part::one(ctx, &req.scopes), req).await
+    }
+
+    /// `recall` over several memories, ranked as if they were one. The scopes of `parts` are
+    /// searched, not those of `req`.
+    pub async fn recall_across(
+        &self,
+        parts: &[Part],
+        req: RecallRequest,
+    ) -> Result<RecallResponse> {
+        let limit = validate(parts, &req.query, req.limit)?;
         let filter = FactFilter {
             as_of: req.as_of,
             known_at: req.known_at,
@@ -174,8 +201,7 @@ impl Retriever {
         let embedding = self.embed_query(&req.query).await;
         let ranked = self
             .ranked(
-                ctx,
-                &req.scopes,
+                parts,
                 &req.query,
                 embedding.as_deref(),
                 limit,
@@ -201,11 +227,21 @@ impl Retriever {
         statement: &str,
         limit: i64,
     ) -> Result<Vec<ScoredFact>> {
-        let limit = validate(scopes, statement, limit)?;
+        let parts = Part::one(ctx, scopes);
+        self.candidates_across(&parts, statement, limit).await
+    }
+
+    /// `candidates` over several memories.
+    pub async fn candidates_across(
+        &self,
+        parts: &[Part],
+        statement: &str,
+        limit: i64,
+    ) -> Result<Vec<ScoredFact>> {
+        let limit = validate(parts, statement, limit)?;
         let embedding = self.embed_query(statement).await;
         self.ranked(
-            ctx,
-            scopes,
+            parts,
             statement,
             embedding.as_deref(),
             limit,
@@ -227,10 +263,10 @@ impl Retriever {
         embedding: &[f32],
         limit: i64,
     ) -> Result<Vec<ScoredFact>> {
-        let limit = validate(scopes, statement, limit)?;
+        let parts = Part::one(ctx, scopes);
+        let limit = validate(&parts, statement, limit)?;
         self.ranked(
-            ctx,
-            scopes,
+            &parts,
             statement,
             Some(embedding),
             limit,
@@ -248,8 +284,7 @@ impl Retriever {
     #[allow(clippy::too_many_arguments)]
     async fn ranked(
         &self,
-        ctx: &RequestContext,
-        scopes: &[Scope],
+        parts: &[Part],
         query: &str,
         embedding: Option<&[f32]>,
         limit: usize,
@@ -262,19 +297,48 @@ impl Retriever {
             Purpose::Recall(filter) => filter,
             Purpose::Candidates => &current,
         };
-        let (vector, text, (page_vector, page_text), (insight_vector, insight_text)) = tokio::join!(
-            self.vector_list(ctx, scopes, embedding, filter),
-            self.store
-                .search_facts_text(ctx, scopes, query, filter, CANDIDATES_PER_LIST),
-            self.page_lists(ctx, scopes, query, embedding, page_limit),
-            self.insight_lists(ctx, scopes, query, embedding, insight_limit),
-        );
-        // Text search is the fallback for vector search, so nothing is left if it fails too.
-        let text = facts_only(text?);
+        let searches = parts.iter().map(|Part { ctx, scopes }| async move {
+            let found = tokio::join!(
+                self.vector_list(ctx, scopes, embedding, filter),
+                self.store
+                    .search_facts_text(ctx, scopes, query, filter, CANDIDATES_PER_LIST),
+                self.page_lists(ctx, scopes, query, embedding, page_limit),
+                self.insight_lists(ctx, scopes, query, embedding, insight_limit),
+            );
+            let (vector, text, pages, insights) = found;
+            // Text search is the fallback for vector search, so nothing is left if it fails too.
+            text.map(|text| Found {
+                vector,
+                text,
+                pages,
+                insights,
+            })
+        });
+        let mut found = Found::default();
+        // The memory each fact came from, by subject, for the graph search.
+        let mut homes = HashMap::new();
+        for (part, one) in parts.iter().zip(join_all(searches).await) {
+            let one = one?;
+            for hit in one.vector.iter().chain(&one.text) {
+                homes.insert(hit.fact.subject_id, part);
+            }
+            found.add(one);
+        }
+        if parts.len() > 1 {
+            found.rank();
+        }
+        let vector = facts_only(found.vector);
+        let text = facts_only(found.text);
+        let (page_vector, page_text) = found.pages;
+        let (insight_vector, insight_text) = found.insights;
 
         // Fused twice on purpose: the first pass only picks which subjects to expand.
         let subjects = fusion::top_subjects(&fusion::fuse(&[&vector, &text]), GRAPH_SEED_FACTS);
-        let graph = self.graph_list(ctx, scopes, &subjects, filter).await;
+        let subjects: Vec<_> = subjects
+            .into_iter()
+            .filter_map(|subject| Some((subject, *homes.get(&subject)?)))
+            .collect();
+        let graph = self.graph_list(&subjects, filter).await;
 
         let fused = fusion::fuse(&[&vector, &text, &graph]);
         let sections = pages::fuse_sections(&[&page_vector, &page_text]);
@@ -404,7 +468,7 @@ impl Retriever {
         scopes: &[Scope],
         embedding: Option<&[f32]>,
         filter: &FactFilter,
-    ) -> Vec<Fact> {
+    ) -> Vec<ScoredFact> {
         let Some(embedding) = embedding else {
             return Vec::new();
         };
@@ -413,7 +477,7 @@ impl Retriever {
             .search_facts_vector(ctx, scopes, embedding, filter, CANDIDATES_PER_LIST)
             .await;
         match found {
-            Ok(scored) => facts_only(scored),
+            Ok(scored) => scored,
             Err(error) => {
                 let kind = fusion::error_kind(&error);
                 tracing::warn!(kind, "vector search failed, using text search only");
@@ -422,19 +486,13 @@ impl Retriever {
         }
     }
 
-    async fn graph_list(
-        &self,
-        ctx: &RequestContext,
-        scopes: &[Scope],
-        subjects: &[Uuid],
-        filter: &FactFilter,
-    ) -> Vec<Fact> {
-        let expansions = subjects.iter().map(|&subject| async move {
+    async fn graph_list(&self, subjects: &[(Uuid, &Part)], filter: &FactFilter) -> Vec<Fact> {
+        let expansions = subjects.iter().map(|&(subject, part)| async move {
             let neighborhood = self
                 .store
                 .neighbors(
-                    ctx,
-                    scopes,
+                    &part.ctx,
+                    &part.scopes,
                     subject,
                     GRAPH_DEPTH,
                     filter,
@@ -606,16 +664,55 @@ async fn side_lists<T>(
     (usable(vector, "vector"), usable(text, "text"))
 }
 
+/// The searches of one memory, or of several joined.
+#[derive(Default)]
+struct Found {
+    vector: Vec<ScoredFact>,
+    text: Vec<ScoredFact>,
+    pages: (Vec<PageSectionHit>, Vec<PageSectionHit>),
+    insights: (Vec<ScoredInsight>, Vec<ScoredInsight>),
+}
+
+impl Found {
+    fn add(&mut self, mut other: Self) {
+        self.vector.append(&mut other.vector);
+        self.text.append(&mut other.text);
+        self.pages.0.append(&mut other.pages.0);
+        self.pages.1.append(&mut other.pages.1);
+        self.insights.0.append(&mut other.insights.0);
+        self.insights.1.append(&mut other.insights.1);
+    }
+
+    /// Orders each joined list by the search's own score and cuts it to the length one memory gives.
+    /// A score is the same measure in every memory, so a weak hit of a small team does not take the
+    /// place of a strong one, as it would by its rank within its own memory.
+    fn rank(&mut self) {
+        best(&mut self.vector, CANDIDATES_PER_LIST, |hit| hit.score);
+        best(&mut self.text, CANDIDATES_PER_LIST, |hit| hit.score);
+        let sections = pages::PAGE_CANDIDATES_PER_LIST;
+        best(&mut self.pages.0, sections, |hit| hit.score);
+        best(&mut self.pages.1, sections, |hit| hit.score);
+        let insights = insights::INSIGHT_CANDIDATES_PER_LIST;
+        best(&mut self.insights.0, insights, |hit| hit.score);
+        best(&mut self.insights.1, insights, |hit| hit.score);
+    }
+}
+
+fn best<T>(hits: &mut Vec<T>, limit: i64, score: impl Fn(&T) -> f64) {
+    hits.sort_by(|a, b| score(b).total_cmp(&score(a)));
+    hits.truncate(limit as usize);
+}
+
 fn facts_only(scored: Vec<ScoredFact>) -> Vec<Fact> {
     scored.into_iter().map(|scored| scored.fact).collect()
 }
 
 /// Checks the request and returns `limit` as a count. Messages never quote the query.
-fn validate(scopes: &[Scope], query: &str, limit: i64) -> Result<usize> {
-    if scopes.is_empty() || scopes.len() > MAX_SCOPES {
+fn validate(parts: &[Part], query: &str, limit: i64) -> Result<usize> {
+    let scopes: usize = parts.iter().map(|part| part.scopes.len()).sum();
+    if !(1..=MAX_SCOPES).contains(&scopes) {
         return Err(Error::InvalidInput(format!(
-            "scopes must have 1 to {MAX_SCOPES} entries, got {}",
-            scopes.len()
+            "scopes must have 1 to {MAX_SCOPES} entries, got {scopes}"
         )));
     }
     if query.trim().is_empty() {
@@ -633,8 +730,13 @@ fn validate(scopes: &[Scope], query: &str, limit: i64) -> Result<usize> {
 mod tests {
     use super::*;
 
-    fn scopes(count: usize) -> Vec<Scope> {
-        (0..count).map(|i| Scope::user(format!("u{i}"))).collect()
+    fn scopes(count: usize) -> [Part; 1] {
+        let scopes: Vec<Scope> = (0..count).map(|i| Scope::user(format!("u{i}"))).collect();
+        let ctx = RequestContext {
+            tenant: "t".into(),
+            actor: "a".into(),
+        };
+        Part::one(&ctx, &scopes)
     }
 
     fn is_invalid(result: Result<usize>) -> bool {

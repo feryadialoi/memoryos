@@ -86,6 +86,7 @@ paths:
                 type: object
                 required: [facts]
                 properties:
+                  scopes_skipped: { $ref: "#/components/schemas/ScopesSkipped" }
                   facts:
                     type: array
                     items:
@@ -691,6 +692,7 @@ paths:
                 required: [insights]
                 properties:
                   insights: { type: array, items: { $ref: "#/components/schemas/Insight" } }
+                  scopes_skipped: { $ref: "#/components/schemas/ScopesSkipped" }
         default: { $ref: "#/components/responses/Error" }
     post:
       summary: >-
@@ -1040,10 +1042,15 @@ components:
           maximum: 10
           default: 3
           description: Most insights to return. 0 turns insight search off
+    ScopesSkipped:
+      type: array
+      description: Teams the request named that the person is not in. Omitted when empty
+      items: { type: string }
     RecallResponse:
       type: object
       required: [facts]
       properties:
+        scopes_skipped: { $ref: "#/components/schemas/ScopesSkipped" }
         facts:
           type: array
           items:

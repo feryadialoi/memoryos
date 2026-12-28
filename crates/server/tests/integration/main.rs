@@ -24,5 +24,6 @@ mod limits;
 mod mcp;
 mod pages;
 mod process;
+mod teams;
 mod tui;
 mod ui;

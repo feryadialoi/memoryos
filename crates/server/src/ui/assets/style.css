@@ -495,7 +495,14 @@ a.btn.primary { color: var(--panel); }
 .account .card h2 + .account-row { border-top: 0; }
 .account-row > :first-child { min-width: 0; }
 .account-row > .btn { flex: none; }
+.account-head > .btn { flex: none; white-space: nowrap; }
 .account-row-title { font-weight: 550; overflow-wrap: anywhere; }
+.row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: none; }
+.role-select { padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; }
+.invite-new { display: flex; align-items: center; gap: 8px; margin: 10px 0 14px; }
+.steps:empty { display: none; }
+.sign-in-card .sign-in-invite { padding: 9px 12px; background: var(--accent-soft); color: var(--accent-ink); border-radius: 8px; font-size: 13px; }
+.head-action { margin-left: auto; }
 .account-foot { padding-top: 12px; border-top: 1px solid var(--line); }
 .account details { padding-top: 12px; border-top: 1px solid var(--line); }
 .account .card h2 + .help { margin: 6px 0 14px; }

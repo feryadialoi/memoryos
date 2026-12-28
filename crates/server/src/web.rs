@@ -15,10 +15,10 @@ use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::middleware::{from_fn, from_fn_with_state, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, delete, get, post, put};
 use axum::{Extension, Form, Json, Router};
 use memoryos_accounts::token::is_secret_shaped;
-use memoryos_accounts::{device_label, Accounts, Error, SignedIn, SESSION_TTL};
+use memoryos_accounts::{device_label, Accounts, Error, Role, SignedIn, SESSION_TTL};
 use memoryos_core::RequestContext;
 use serde::Deserialize;
 use serde_json::json;
@@ -27,7 +27,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::app::{AppState, MAX_BODY_BYTES};
-use crate::auth::{client_address, key_token, Caller};
+use crate::auth::{client_address, key_token, with_memberships, Caller};
 use crate::error::{ApiError, ApiResult};
 use crate::rate_limit::AddressLimiter;
 use crate::routes::{ApiJson, ApiPath, ApiQuery};
@@ -60,6 +60,19 @@ pub fn router(state: &AppState, web: Web, served: Router<AppState>) -> Router<Ap
         .route("/account/sessions/{id}", delete(end_session))
         .route("/account/devices/{id}", delete(revoke_device))
         .route("/account/delete", post(delete_account))
+        .route("/account/teams", post(create_team))
+        .route("/account/teams/{slug}", get(team).delete(delete_team))
+        .route(
+            "/account/teams/{slug}/members/{user}",
+            put(change_role).delete(remove_member),
+        )
+        .route("/account/teams/{slug}/invites", post(invite))
+        .route(
+            "/account/teams/{slug}/invites/{id}",
+            delete(withdraw_invite),
+        )
+        .route("/account/invite/look", post(look_at_invite))
+        .route("/account/invite/accept", post(accept_invite))
         .route_layer(from_fn(require_page_header));
     // A download is a plain link, which cannot send the header. It changes nothing.
     let signed_in = signed_in
@@ -85,6 +98,8 @@ impl From<Error> for ApiError {
         match error {
             Error::NotFound => Self::not_found(),
             Error::InvalidFlow => Self::signed_out("the login expired or was already used"),
+            Error::NotAllowed(reason) => Self::forbidden(reason),
+            Error::InvalidInput(reason) => Self::invalid_input(reason),
             other => {
                 tracing::error!(error = %other, "an account operation failed");
                 Self::internal()
@@ -168,6 +183,7 @@ async fn require_page_header(request: Request, next: Next) -> ApiResult<Response
 // ---- Memory -------------------------------------------------------------------------------------
 
 async fn memory_request(
+    State(state): State<AppState>,
     Extension(MemoryRoutes(routes)): Extension<MemoryRoutes>,
     Extension(signed_in): Extension<SignedIn>,
     request: Request,
@@ -186,7 +202,8 @@ async fn memory_request(
         .map_err(|_| ApiError::invalid_input("malformed address"))?;
     // The outer route's path parameters would otherwise be read as the inner route's.
     parts.extensions.clear();
-    parts.extensions.insert(Caller::signed_in(&signed_in));
+    let caller = with_memberships(&state, Caller::signed_in(&signed_in)).await?;
+    parts.extensions.insert(caller);
     match routes.oneshot(Request::from_parts(parts, body)).await {
         Ok(response) => Ok(response),
         Err(never) => match never {},
@@ -290,6 +307,7 @@ async fn account(
         "session_id": me.session_id,
         "sessions": web.accounts.sessions(me.user.id).await?,
         "devices": web.accounts.devices(me.user.id).await?,
+        "teams": web.accounts.memberships(me.user.id).await?,
     })))
 }
 
@@ -352,6 +370,114 @@ async fn delete_account(
     web.accounts.delete_user(me.user.id).await?;
     tracing::info!(user = %me.user.id, "account deleted");
     Ok(signed_out_response(&web))
+}
+
+// ---- Teams (specs/teams.md) ---------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct NewTeam {
+    name: String,
+    slug: String,
+}
+
+async fn create_team(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiJson(body): ApiJson<NewTeam>,
+) -> ApiResult<impl IntoResponse> {
+    let created = web.accounts.create_team(me.user.id, &body.name, &body.slug);
+    Ok((StatusCode::CREATED, Json(created.await?)))
+}
+
+async fn team(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiPath(slug): ApiPath<String>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(web.accounts.team(me.user.id, &slug).await?))
+}
+
+async fn delete_team(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiPath(slug): ApiPath<String>,
+) -> ApiResult<StatusCode> {
+    web.accounts.delete_team(me.user.id, &slug).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct RoleBody {
+    role: Role,
+}
+
+async fn change_role(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiPath((slug, user)): ApiPath<(String, Uuid)>,
+    ApiJson(body): ApiJson<RoleBody>,
+) -> ApiResult<StatusCode> {
+    web.accounts
+        .change_role(me.user.id, &slug, user, body.role)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_member(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiPath((slug, user)): ApiPath<(String, Uuid)>,
+) -> ApiResult<StatusCode> {
+    web.accounts.remove_member(me.user.id, &slug, user).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn invite(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiPath(slug): ApiPath<String>,
+    ApiJson(body): ApiJson<RoleBody>,
+) -> ApiResult<impl IntoResponse> {
+    let (invite, expires_at) = web.accounts.invite(me.user.id, &slug, body.role).await?;
+    let body = json!({"invite": invite, "expires_at": expires_at});
+    Ok((StatusCode::CREATED, Json(body)))
+}
+
+async fn withdraw_invite(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiPath((slug, id)): ApiPath<(String, Uuid)>,
+) -> ApiResult<StatusCode> {
+    web.accounts.withdraw_invite(me.user.id, &slug, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// In a body and not an address, so an invite never reaches a log.
+#[derive(Deserialize)]
+struct InviteBody {
+    invite: String,
+}
+
+async fn look_at_invite(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiJson(body): ApiJson<InviteBody>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(
+        web.accounts
+            .look_at_invite(me.user.id, &body.invite)
+            .await?,
+    ))
+}
+
+async fn accept_invite(
+    Extension(web): Extension<Web>,
+    Extension(me): Extension<SignedIn>,
+    ApiJson(body): ApiJson<InviteBody>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(
+        web.accounts.accept_invite(me.user.id, &body.invite).await?,
+    ))
 }
 
 async fn export(

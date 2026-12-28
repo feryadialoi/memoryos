@@ -7,8 +7,12 @@ use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use memoryos_accounts::token::random_secret;
-use memoryos_accounts::{all_scopes, SignedIn};
+use memoryos_accounts::{
+    all_scopes, is_personal_tenant, is_team_scope, is_team_tenant, personal_user, Membership, Role,
+    SignedIn,
+};
 use memoryos_core::{ApiKey, MemoryStore, RequestContext, Scope, Trust};
+use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::client_address::ClientAddress;
@@ -63,6 +67,22 @@ pub struct ScopeSelection {
     pub prefixes: Vec<String>,
 }
 
+impl ScopeSelection {
+    /// The exact scopes, and those of `held` that a prefix covers. The key must still allow each.
+    pub fn covering(self, memory: &Caller, held: Vec<Scope>) -> Vec<Scope> {
+        let mut exact = self.exact;
+        for scope in held {
+            let name = scope.to_string();
+            let covered = self.prefixes.iter().any(|prefix| name.starts_with(prefix));
+            if covered && !exact.contains(&scope) {
+                exact.push(scope);
+            }
+        }
+        exact.retain(|scope| memory.may_read(scope));
+        exact
+    }
+}
+
 /// Adds the overlap of the prefix `wanted` and one key pattern. Returns whether there is one.
 fn narrow(wanted: &str, pattern: &str, selection: &mut ScopeSelection) -> ApiResult<bool> {
     match pattern.strip_suffix('*') {
@@ -83,11 +103,27 @@ fn narrow(wanted: &str, pattern: &str, selection: &mut ScopeSelection) -> ApiRes
     }
 }
 
-/// The authenticated key. Every check of SPEC section 6 goes through here.
+/// The authenticated key in one memory. Every check of SPEC section 6 goes through here.
+///
+/// A person's key also reaches the memories of their teams (specs/teams.md). `key` and `ctx` are for
+/// the person's own memory, and each entry of `teams` is the same key inside one team, with the
+/// rights of that person's role. [`Caller::within`] picks by scope and [`Caller::memories`] lists
+/// all, so an operation runs its checks and its queries in one memory at a time.
 #[derive(Debug, Clone)]
 pub struct Caller {
     pub key: ApiKey,
     pub ctx: RequestContext,
+    teams: Vec<Caller>,
+}
+
+/// The scopes of a request by the memory that holds them.
+#[derive(Debug)]
+pub struct SplitScopes<'a> {
+    /// Never empty, and no list in it is.
+    pub parts: Vec<(&'a Caller, Vec<Scope>)>,
+    /// Teams the person is not in. A project file can name one, and everything else in the request
+    /// is still answered.
+    pub skipped: Vec<Scope>,
 }
 
 impl Caller {
@@ -96,7 +132,100 @@ impl Caller {
             tenant: key.tenant.clone(),
             actor: format!("key:{}", key.id),
         };
-        Self { key, ctx }
+        Self {
+            key,
+            ctx,
+            teams: Vec::new(),
+        }
+    }
+
+    /// Adds the teams this key's patterns allow. Only what the person's role permits is kept of the
+    /// key's rights.
+    pub fn with_teams(mut self, user: Uuid, memberships: Vec<Membership>) -> Self {
+        for membership in memberships {
+            let scope = membership.scope().to_string();
+            let allowed = |pattern: &String| pattern_matches(pattern, &scope);
+            if !self.key.scopes.iter().any(allowed) {
+                continue;
+            }
+            let reviews = membership.role >= Role::Admin;
+            let tenant = membership.tenant();
+            self.teams.push(Self {
+                ctx: RequestContext {
+                    tenant: tenant.clone(),
+                    // The person and not the key, so a reviewer can see who wrote something.
+                    actor: format!("user:{user}"),
+                },
+                key: ApiKey {
+                    id: self.key.id,
+                    tenant,
+                    name: self.key.name.clone(),
+                    scopes: vec![scope],
+                    max_trust: if reviews {
+                        self.key.max_trust
+                    } else {
+                        self.key.max_trust.min(Trust::Agent)
+                    },
+                    is_admin: self.key.is_admin && reviews,
+                },
+                teams: Vec::new(),
+            });
+        }
+        self
+    }
+
+    /// This caller in their own memory, then in each team.
+    pub fn memories(&self) -> impl Iterator<Item = &Caller> {
+        std::iter::once(self).chain(&self.teams)
+    }
+
+    /// The caller in the memory that holds `scope`, a scope the request names. A team that does not
+    /// exist and one the person is not in get the same answer.
+    pub fn within(&self, scope: &Scope) -> ApiResult<&Caller> {
+        if let Some(memory) = self.memories().find(|memory| memory.allows(scope)) {
+            return Ok(memory);
+        }
+        Err(ApiError::forbidden(if self.is_team_only(scope) {
+            format!("you are not in a team with the space {scope}")
+        } else {
+            format!("this key does not allow scope {scope}")
+        }))
+    }
+
+    /// In a person's memory, `shared:team.*` always means a team. Elsewhere it is a scope like any.
+    fn is_team_only(&self, scope: &Scope) -> bool {
+        is_personal_tenant(&self.ctx.tenant) && is_team_scope(scope)
+    }
+
+    /// Groups the scopes a search names. A team the person is not in is left out, unless nothing else
+    /// is named.
+    pub fn split(&self, scopes: &[Scope]) -> ApiResult<SplitScopes<'_>> {
+        require_scope_count(scopes.len())?;
+        let mut parts: Vec<(&Caller, Vec<Scope>)> = Vec::new();
+        let mut skipped = Vec::new();
+        let mut refusal = None;
+        for scope in scopes {
+            let memory = match self.within(scope) {
+                Ok(memory) => memory,
+                Err(error) if self.is_team_only(scope) => {
+                    skipped.push(scope.clone());
+                    refusal = Some(error);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match parts
+                .iter_mut()
+                .find(|(known, _)| known.ctx.tenant == memory.ctx.tenant)
+            {
+                Some((_, held)) => held.push(scope.clone()),
+                None => parts.push((memory, vec![scope.clone()])),
+            }
+        }
+        match refusal {
+            Some(refusal) if parts.is_empty() => Err(refusal),
+            _ => Ok(SplitScopes { parts, skipped }),
+        }
     }
 
     /// A person in their browser: the rights `memoryos ui` has with the admin key of `memoryos setup`,
@@ -104,6 +233,7 @@ impl Caller {
     pub fn signed_in(signed_in: &SignedIn) -> Self {
         let tenant = signed_in.user.tenant();
         Self {
+            teams: Vec::new(),
             ctx: RequestContext {
                 tenant: tenant.clone(),
                 actor: format!("user:{}", signed_in.user.id),
@@ -120,6 +250,9 @@ impl Caller {
     }
 
     fn allows(&self, scope: &Scope) -> bool {
+        if self.is_team_only(scope) {
+            return false;
+        }
         let scope = scope.to_string();
         self.key
             .scopes
@@ -127,51 +260,41 @@ impl Caller {
             .any(|pattern| pattern_matches(pattern, &scope))
     }
 
-    /// For a scope the request names: the caller already knows it, so refusing reveals nothing.
-    pub fn require_scope(&self, scope: &Scope) -> ApiResult<()> {
-        if self.allows(scope) {
-            Ok(())
-        } else {
-            Err(ApiError::forbidden(format!(
-                "this key does not allow scope {scope}"
-            )))
-        }
-    }
-
-    pub fn require_scopes(&self, scopes: &[Scope]) -> ApiResult<()> {
-        if scopes.is_empty() || scopes.len() > MAX_SCOPES_PER_REQUEST {
-            return Err(ApiError::invalid_input(format!(
-                "scopes must have 1 to {MAX_SCOPES_PER_REQUEST} entries, got {}",
-                scopes.len()
-            )));
-        }
-        scopes
-            .iter()
-            .try_for_each(|scope| self.require_scope(scope))
-    }
-
-    /// For a request that may name patterns. An exact scope is checked as `require_scope` does. A
-    /// pattern is narrowed to its overlap with the key's patterns, so `user:*` from a key limited
-    /// to `user:a` covers `user:a` alone. A pattern with no overlap is refused.
-    pub fn select_scopes(&self, requested: &[String]) -> ApiResult<ScopeSelection> {
-        if requested.is_empty() || requested.len() > MAX_SCOPES_PER_REQUEST {
-            return Err(ApiError::invalid_input(format!(
-                "scopes must have 1 to {MAX_SCOPES_PER_REQUEST} entries, got {}",
-                requested.len()
-            )));
-        }
-        let mut selection = ScopeSelection::default();
+    /// For a request that may name patterns: what each memory may list. An exact scope is checked as
+    /// `within` does, and its memory must allow `needed`. A pattern is narrowed to its overlap with
+    /// the key's patterns, so `user:*` from a key limited to `user:a` covers `user:a` alone, and it
+    /// covers only the memories that allow `needed`. A pattern with no overlap is refused.
+    pub fn select_scopes(
+        &self,
+        requested: &[String],
+        needed: impl Fn(&Caller) -> ApiResult<()>,
+    ) -> ApiResult<Vec<(&Caller, ScopeSelection)>> {
+        require_scope_count(requested.len())?;
+        let mut selections: Vec<(&Caller, ScopeSelection)> = self
+            .memories()
+            .map(|memory| (memory, ScopeSelection::default()))
+            .collect();
         for item in requested {
             validate_pattern(item).map_err(ApiError::invalid_input)?;
             let Some(wanted) = item.strip_suffix('*') else {
                 let scope = item.parse::<Scope>().map_err(ApiError::from)?;
-                self.require_scope(&scope)?;
-                selection.exact.push(scope);
+                let memory = self.within(&scope)?;
+                needed(memory)?;
+                for (known, selection) in &mut selections {
+                    if known.ctx.tenant == memory.ctx.tenant {
+                        selection.exact.push(scope.clone());
+                    }
+                }
                 continue;
             };
             let mut overlaps = false;
-            for pattern in &self.key.scopes {
-                overlaps |= narrow(wanted, pattern, &mut selection)?;
+            for (memory, selection) in &mut selections {
+                if needed(memory).is_err() {
+                    continue;
+                }
+                for pattern in &memory.key.scopes {
+                    overlaps |= narrow(wanted, pattern, selection)?;
+                }
             }
             if !overlaps {
                 return Err(ApiError::forbidden(format!(
@@ -179,7 +302,8 @@ impl Caller {
                 )));
             }
         }
-        Ok(selection)
+        selections.retain(|(_, selection)| *selection != ScopeSelection::default());
+        Ok(selections)
     }
 
     /// Whether the key may read a row in this scope.
@@ -199,9 +323,23 @@ impl Caller {
     pub fn require_admin(&self) -> ApiResult<()> {
         if self.key.is_admin {
             Ok(())
+        } else if is_team_tenant(&self.ctx.tenant) {
+            Err(ApiError::forbidden(
+                "this needs a review key of an owner or admin of the team",
+            ))
         } else {
             Err(ApiError::forbidden("this operation requires an admin key"))
         }
+    }
+}
+
+fn require_scope_count(count: usize) -> ApiResult<()> {
+    if (1..=MAX_SCOPES_PER_REQUEST).contains(&count) {
+        Ok(())
+    } else {
+        Err(ApiError::invalid_input(format!(
+            "scopes must have 1 to {MAX_SCOPES_PER_REQUEST} entries, got {count}"
+        )))
     }
 }
 
@@ -242,13 +380,23 @@ async fn resolve(state: &AppState, address: IpAddr, token: Option<String>) -> Ap
     match state.services.store.find_api_key(&hash).await? {
         Some(key) => {
             state.failed_auth.succeeded(&hash);
-            Ok(Caller::new(key))
+            with_memberships(state, Caller::new(key)).await
         }
         None => {
             state.failed_auth.failed(address);
             Err(ApiError::unauthorized())
         }
     }
+}
+
+/// Reads the teams of the person this caller stands for, on every request, so leaving a team or being
+/// removed applies at once.
+pub async fn with_memberships(state: &AppState, caller: Caller) -> ApiResult<Caller> {
+    let (Some(web), Some(user)) = (&state.accounts, personal_user(&caller.ctx.tenant)) else {
+        return Ok(caller);
+    };
+    let memberships = web.accounts.memberships(user).await?;
+    Ok(caller.with_teams(user, memberships))
 }
 
 fn bearer_token(request: &Request) -> Option<&str> {
@@ -259,14 +407,14 @@ fn bearer_token(request: &Request) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use memoryos_core::Trust;
-    use uuid::Uuid;
-
     use super::*;
 
     fn select(key: &[&str], requested: &[&str]) -> ApiResult<ScopeSelection> {
         let requested: Vec<String> = requested.iter().map(|s| (*s).to_owned()).collect();
-        caller(key).select_scopes(&requested)
+        let caller = caller(key);
+        let mut selections = caller.select_scopes(&requested, |_| Ok(()))?;
+        assert_eq!(selections.len(), 1);
+        Ok(selections.remove(0).1)
     }
 
     fn selection(exact: &[&str], prefixes: &[&str]) -> ScopeSelection {
@@ -374,9 +522,9 @@ mod tests {
     fn named_scope_is_403_and_loaded_row_is_404() {
         let key = caller(&["user:a"]);
         let other = Scope::user("b");
-        assert!(key.require_scope(&Scope::user("a")).is_ok());
+        assert!(key.within(&Scope::user("a")).is_ok());
         assert_eq!(
-            key.require_scope(&other).err().map(|e| e.status.as_u16()),
+            key.within(&other).err().map(|e| e.status.as_u16()),
             Some(403)
         );
         assert_eq!(
@@ -388,14 +536,11 @@ mod tests {
     #[test]
     fn scope_lists_must_have_1_to_50_entries() {
         let key = caller(&["*"]);
-        assert!(key.require_scopes(&[]).is_err());
+        assert!(key.split(&[]).is_err());
         let fifty: Vec<Scope> = (0..50).map(|i| Scope::user(format!("u{i}"))).collect();
-        assert!(key.require_scopes(&fifty).is_ok());
+        assert!(key.split(&fifty).is_ok());
         let many: Vec<Scope> = (0..51).map(|i| Scope::user(format!("u{i}"))).collect();
-        assert_eq!(
-            key.require_scopes(&many).err().map(|e| e.status.as_u16()),
-            Some(400)
-        );
+        assert_eq!(key.split(&many).err().map(|e| e.status.as_u16()), Some(400));
     }
 
     #[test]
@@ -403,8 +548,86 @@ mod tests {
         let key = caller(&["user:a"]);
         let scopes = [Scope::user("a"), Scope::user("b")];
         assert_eq!(
-            key.require_scopes(&scopes).err().map(|e| e.status.as_u16()),
+            key.split(&scopes).err().map(|e| e.status.as_u16()),
             Some(403)
         );
+    }
+
+    fn in_teams(scopes: &[&str], admin: bool, teams: &[(&str, Role)]) -> Caller {
+        let mut key = caller(scopes).key;
+        let user = Uuid::now_v7();
+        key.tenant = memoryos_accounts::personal_tenant(user);
+        key.is_admin = admin;
+        key.max_trust = if admin { Trust::System } else { Trust::Agent };
+        let memberships = teams.iter().map(|(slug, role)| Membership {
+            team_id: Uuid::now_v7(),
+            slug: (*slug).to_owned(),
+            name: (*slug).to_owned(),
+            role: *role,
+        });
+        Caller::new(key).with_teams(user, memberships.collect())
+    }
+
+    #[test]
+    fn a_team_scope_is_answered_by_the_teams_memory_with_the_rights_of_the_role() {
+        let key = in_teams(&["*"], true, &[("a", Role::Member), ("b", Role::Admin)]);
+        let member = key.within(&Scope::shared("team.a")).expect("in a");
+        assert!(member.ctx.tenant.starts_with("t_"));
+        assert!(!member.key.is_admin);
+        assert_eq!(member.key.max_trust, Trust::Agent);
+        let admin = key.within(&Scope::shared("team.b")).expect("in b");
+        assert!(admin.key.is_admin);
+        assert_ne!(admin.ctx.tenant, member.ctx.tenant);
+        let own = key.within(&Scope::shared("ops")).expect("own");
+        assert_eq!(own.ctx.tenant, key.ctx.tenant);
+        assert!(key.within(&Scope::shared("team.c")).is_err());
+        assert!(
+            !key.may_read(&Scope::shared("team.a")),
+            "not its own memory"
+        );
+    }
+
+    #[test]
+    fn an_agent_key_of_a_team_owner_reviews_nothing() {
+        let key = in_teams(&["*"], false, &[("a", Role::Owner)]);
+        let team = key.within(&Scope::shared("team.a")).expect("in a");
+        assert!(!team.key.is_admin);
+        assert_eq!(team.key.max_trust, Trust::Agent);
+    }
+
+    #[test]
+    fn a_key_limited_to_other_scopes_does_not_reach_the_team() {
+        let key = in_teams(&["agent:*"], true, &[("a", Role::Owner)]);
+        assert!(key.within(&Scope::shared("team.a")).is_err());
+        assert_eq!(key.memories().count(), 1);
+    }
+
+    #[test]
+    fn a_search_skips_a_team_the_person_is_not_in_unless_it_is_all_they_ask() {
+        let key = in_teams(&["*"], false, &[("a", Role::Member)]);
+        let scopes = ["agent:x", "shared:team.a", "shared:team.b", "user:y"];
+        let scopes: Vec<Scope> = scopes.iter().map(|s| s.parse().expect("scope")).collect();
+        let split = key.split(&scopes).expect("split");
+        assert_eq!(split.skipped, [Scope::shared("team.b")]);
+        let sizes: Vec<usize> = split.parts.iter().map(|(_, scopes)| scopes.len()).collect();
+        assert_eq!(sizes, [2, 1]);
+        assert!(key.split(&[Scope::shared("team.b")]).is_err());
+    }
+
+    #[test]
+    fn a_pattern_covers_only_the_teams_the_caller_reviews() {
+        let key = in_teams(&["*"], true, &[("a", Role::Member), ("b", Role::Admin)]);
+        let select = |item: &str| key.select_scopes(&[item.to_owned()], Caller::require_admin);
+        assert_eq!(select("shared:*").expect("own and b").len(), 2);
+        assert_eq!(select("shared:team.b").expect("b").len(), 1);
+        assert!(select("shared:team.a").is_err());
+        assert!(select("shared:team.c").is_err());
+    }
+
+    #[test]
+    fn without_accounts_a_team_scope_is_like_any_other() {
+        let key = caller(&["*"]);
+        let team = Scope::shared("team.a");
+        assert_eq!(key.within(&team).expect("own").ctx.tenant, "t");
     }
 }

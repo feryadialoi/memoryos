@@ -712,8 +712,7 @@ async fn run(state: &AppState, caller: &Caller, name: &str, arguments: Value) ->
         }
         RECALL_CANDIDATES => {
             let req: CandidatesRequest = parse(arguments)?;
-            let facts = services.candidates(caller, req).await?;
-            encode(&json!({"facts": facts}))
+            encode(&services.candidates(caller, req).await?)
         }
         COMMIT_FACTS => {
             let req: CommitRequest = parse(arguments)?;

@@ -269,6 +269,9 @@ DELETE FROM browser_sessions WHERE user_id = '<id>';
 UPDATE api_keys SET revoked_at = now() WHERE user_id = '<id>' AND revoked_at IS NULL;
 ```
 
+Roll back migration 0009 only while there is no team: drop `team_invites`, `team_members` and `teams`, in
+that order, and delete its row in `_sqlx_migrations`. Do this before rolling back 0008.
+
 Roll back migration 0008 only while nobody has an account: drop `cli_login_codes`, `oauth_states`,
 `browser_sessions`, the three new columns of `api_keys`, `external_identities` and `users`, in that
 order, run `ALTER TABLE audit_events FORCE ROW LEVEL SECURITY`, and delete its row in

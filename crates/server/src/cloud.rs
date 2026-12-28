@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use axum::extract::State;
 use axum::{Extension, Json};
+use memoryos_accounts::is_team_scope;
 use memoryos_core::{RequestContext, Trust, EMBEDDING_MODEL};
 use memoryos_hooks::Login;
 use memoryos_store::{Store, FACT_LINKS};
@@ -79,12 +80,27 @@ pub async fn import_rows(
             request.embedding_model
         )));
     }
+    refuse_team_spaces(&request.rows)?;
     let imported = state
         .services
         .store
         .import_rows(&caller.ctx, &request.table, request.rows)
         .await?;
     Ok(Json(imported))
+}
+
+/// In an account such a name stands for a team, so rows under it could never be read again.
+fn refuse_team_spaces(rows: &[Value]) -> ApiResult<()> {
+    let scopes = rows.iter().filter_map(|row| row.get("scope")?.as_str());
+    match scopes
+        .filter_map(|scope| scope.parse().ok())
+        .find(is_team_scope)
+    {
+        None => Ok(()),
+        Some(scope) => Err(ApiError::invalid_input(format!(
+            "{scope} cannot be imported: names starting with team. are for the teams of this server"
+        ))),
+    }
 }
 
 // ---- The command --------------------------------------------------------------------------------

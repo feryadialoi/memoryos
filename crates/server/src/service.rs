@@ -15,12 +15,12 @@ use memoryos_core::{
 use memoryos_ingest::{
     redact, CommitRequest, CommitResponse, HostCommitter, PageWrite, PageWriter,
 };
-use memoryos_retrieve::{RecallRequest, RecallResponse, Retriever};
+use memoryos_retrieve::{Part, RecallRequest, RecallResponse, Retriever};
 use memoryos_store::Store;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::auth::Caller;
+use crate::auth::{Caller, SplitScopes};
 use crate::error::{ApiError, ApiResult};
 use crate::telemetry::Metrics;
 
@@ -122,6 +122,40 @@ pub struct ReflectDeclineRequest {
     pub fact_set: String,
 }
 
+/// What a search found, and the teams it named that the person is not in.
+#[derive(Debug, Serialize)]
+pub struct RecallAnswer {
+    #[serde(flatten)]
+    pub found: RecallResponse,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scopes_skipped: Vec<Scope>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CandidatesAnswer {
+    pub facts: Vec<ScoredFact>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scopes_skipped: Vec<Scope>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InsightsAnswer {
+    pub insights: Vec<Insight>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scopes_skipped: Vec<Scope>,
+}
+
+fn parts(split: &SplitScopes<'_>) -> Vec<Part> {
+    split
+        .parts
+        .iter()
+        .map(|(memory, scopes)| Part {
+            ctx: memory.ctx.clone(),
+            scopes: scopes.clone(),
+        })
+        .collect()
+}
+
 pub struct Services {
     pub store: Arc<Store>,
     pub retriever: Arc<Retriever>,
@@ -134,54 +168,137 @@ pub struct Services {
     pub metrics: Metrics,
 }
 
+/// Loads a row by id from the first memory of the caller that has it, with the caller in that
+/// memory. Only the caller's own memories are asked. A row in a scope the key cannot read is 404,
+/// like one that does not exist.
+macro_rules! locate {
+    ($caller:expr, |$memory:ident| $load:expr, |$row:ident| $scope:expr) => {{
+        let mut found = Err(ApiError::not_found());
+        for $memory in $caller.memories() {
+            match $load.await {
+                Ok($row) => {
+                    found = $memory.require_visible($scope).map(|()| ($memory, $row));
+                    break;
+                }
+                Err(Error::NotFound(_)) => {}
+                Err(error) => {
+                    found = Err(error.into());
+                    break;
+                }
+            }
+        }
+        found
+    }};
+}
+
 impl Services {
+    // Rows by id
+
+    async fn episode_in<'a>(
+        &self,
+        caller: &'a Caller,
+        id: Uuid,
+    ) -> ApiResult<(&'a Caller, Episode)> {
+        locate!(
+            caller,
+            |memory| self.store.get_episode(&memory.ctx, id),
+            |episode| &episode.scope
+        )
+    }
+
+    async fn fact_in<'a>(&self, caller: &'a Caller, id: Uuid) -> ApiResult<(&'a Caller, Fact)> {
+        locate!(
+            caller,
+            |memory| self.store.get_fact(&memory.ctx, id),
+            |fact| &fact.scope
+        )
+    }
+
+    async fn entity_in<'a>(&self, caller: &'a Caller, id: Uuid) -> ApiResult<(&'a Caller, Entity)> {
+        locate!(
+            caller,
+            |memory| self.store.get_entity(&memory.ctx, id),
+            |entity| &entity.scope
+        )
+    }
+
+    async fn page_version_in<'a>(
+        &self,
+        caller: &'a Caller,
+        page_id: Uuid,
+        version: i64,
+    ) -> ApiResult<(&'a Caller, PageVersion)> {
+        locate!(
+            caller,
+            |memory| self.store.get_page_version(&memory.ctx, page_id, version),
+            |page| &page.scope
+        )
+    }
+
+    async fn insight_in<'a>(
+        &self,
+        caller: &'a Caller,
+        id: Uuid,
+    ) -> ApiResult<(&'a Caller, InsightDetail)> {
+        locate!(
+            caller,
+            |memory| self.store.get_insight(&memory.ctx, id),
+            |detail| &detail.insight.scope
+        )
+    }
+
     // Episodes
 
     pub async fn get_episode(&self, caller: &Caller, id: Uuid) -> ApiResult<Episode> {
-        let episode = self.store.get_episode(&caller.ctx, id).await?;
-        caller.require_visible(&episode.scope)?;
-        Ok(episode)
+        Ok(self.episode_in(caller, id).await?.1)
     }
 
     pub async fn purge_episode(&self, caller: &Caller, id: Uuid) -> ApiResult<PurgeReport> {
         caller.require_admin()?;
         // Episode trust covers what the purge can touch: a fact's trust is at most that of its
         // highest source, and a fact with another source only loses this link.
-        let episode = self.get_episode(caller, id).await?;
+        let (caller, episode) = self.episode_in(caller, id).await?;
+        caller.require_admin()?;
         require_trust(caller, "episode", episode.trust)?;
         Ok(self.store.purge_episode(&caller.ctx, id).await?)
     }
 
     // Search
 
-    pub async fn recall(&self, caller: &Caller, req: RecallRequest) -> ApiResult<RecallResponse> {
-        caller.require_scopes(&req.scopes)?;
+    pub async fn recall(&self, caller: &Caller, req: RecallRequest) -> ApiResult<RecallAnswer> {
+        let split = caller.split(&req.scopes)?;
         let started = Instant::now();
-        let response = self.retriever.recall(&caller.ctx, req).await?;
+        let found = self.retriever.recall_across(&parts(&split), req).await?;
         self.metrics
             .recall_finished(started.elapsed().as_secs_f64());
-        Ok(response)
+        Ok(RecallAnswer {
+            found,
+            scopes_skipped: split.skipped,
+        })
     }
 
     pub async fn candidates(
         &self,
         caller: &Caller,
         req: CandidatesRequest,
-    ) -> ApiResult<Vec<ScoredFact>> {
-        caller.require_scopes(&req.scopes)?;
-        Ok(self
+    ) -> ApiResult<CandidatesAnswer> {
+        let split = caller.split(&req.scopes)?;
+        let facts = self
             .retriever
-            .candidates(
-                &caller.ctx,
-                &req.scopes,
+            .candidates_across(
+                &parts(&split),
                 &req.statement,
                 req.limit.unwrap_or(DEFAULT_CANDIDATES),
             )
-            .await?)
+            .await?;
+        Ok(CandidatesAnswer {
+            facts,
+            scopes_skipped: split.skipped,
+        })
     }
 
     pub async fn commit(&self, caller: &Caller, req: CommitRequest) -> ApiResult<CommitResponse> {
-        caller.require_scope(&req.scope)?;
+        let caller = caller.within(&req.scope)?;
         Ok(self
             .committer
             .commit(&caller.ctx, req, caller.key.max_trust)
@@ -191,24 +308,26 @@ impl Services {
     // Facts
 
     pub async fn get_fact(&self, caller: &Caller, id: Uuid) -> ApiResult<Fact> {
-        let fact = self.store.get_fact(&caller.ctx, id).await?;
-        caller.require_visible(&fact.scope)?;
-        Ok(fact)
+        Ok(self.fact_in(caller, id).await?.1)
     }
 
     /// The scopes this key may read, most recently written first, and whether the list was cut.
     /// Only an admin can list quarantined facts, so only an admin sees how many there are.
     pub async fn list_scopes(&self, caller: &Caller) -> ApiResult<(Vec<ScopeSummary>, bool)> {
-        let mut scopes = self.store.scope_summaries(&caller.ctx).await?;
-        scopes.retain(|summary| caller.may_read(&summary.scope));
+        let mut scopes = Vec::new();
+        for memory in caller.memories() {
+            let mut held = self.store.scope_summaries(&memory.ctx).await?;
+            held.retain(|summary| memory.may_read(&summary.scope));
+            if !memory.key.is_admin {
+                for summary in &mut held {
+                    summary.quarantined = 0;
+                }
+            }
+            scopes.append(&mut held);
+        }
         scopes.sort_by_key(|summary| std::cmp::Reverse(summary.last_recorded_at));
         let truncated = scopes.len() > MAX_SCOPE_SUMMARIES;
         scopes.truncate(MAX_SCOPE_SUMMARIES);
-        if !caller.key.is_admin {
-            for summary in &mut scopes {
-                summary.quarantined = 0;
-            }
-        }
         Ok((scopes, truncated))
     }
 
@@ -221,7 +340,7 @@ impl Services {
         limit: Option<i64>,
         before: Option<Uuid>,
     ) -> ApiResult<Vec<FactView>> {
-        caller.require_scope(scope)?;
+        let caller = caller.within(scope)?;
         let limit = limit.unwrap_or(DEFAULT_FACT_PAGE);
         if !(1..=MAX_FACT_PAGE).contains(&limit) {
             return Err(ApiError::invalid_input(format!(
@@ -236,7 +355,7 @@ impl Services {
     }
 
     pub async fn fact_history(&self, caller: &Caller, id: Uuid) -> ApiResult<Vec<Fact>> {
-        self.get_fact(caller, id).await?;
+        let (caller, _) = self.fact_in(caller, id).await?;
         Ok(self.store.fact_history(&caller.ctx, id).await?)
     }
 
@@ -246,7 +365,7 @@ impl Services {
         id: Uuid,
         reason: &str,
     ) -> ApiResult<Fact> {
-        let fact = self.get_fact(caller, id).await?;
+        let (caller, fact) = self.fact_in(caller, id).await?;
         require_trust(caller, "fact", fact.trust)?;
         // A key that cannot add here without review must not delete here by retraction either.
         if caller.key.max_trust < Trust::User && !matches!(fact.scope, Scope::Agent(_)) {
@@ -260,13 +379,11 @@ impl Services {
     // Graph
 
     pub async fn get_entity(&self, caller: &Caller, id: Uuid) -> ApiResult<Entity> {
-        let entity = self.store.get_entity(&caller.ctx, id).await?;
-        caller.require_visible(&entity.scope)?;
-        Ok(entity)
+        Ok(self.entity_in(caller, id).await?.1)
     }
 
     pub async fn graph(&self, caller: &Caller, scope: &Scope) -> ApiResult<Graph> {
-        caller.require_scope(scope)?;
+        let caller = caller.within(scope)?;
         Ok(self.store.graph(&caller.ctx, scope).await?)
     }
 
@@ -278,8 +395,20 @@ impl Services {
         depth: Option<i32>,
         as_of: Option<DateTime<Utc>>,
     ) -> ApiResult<GraphNeighborhood> {
-        caller.require_scopes(scopes)?;
-        self.get_entity(caller, id).await?;
+        let split = caller.split(scopes)?;
+        let (caller, entity) = self.entity_in(caller, id).await?;
+        // Links never cross from one memory to another, so only this memory's scopes matter.
+        let scopes = split
+            .parts
+            .into_iter()
+            .find(|(memory, _)| memory.ctx.tenant == caller.ctx.tenant)
+            .map(|(_, scopes)| scopes)
+            .ok_or_else(|| {
+                ApiError::invalid_input(format!(
+                    "this entity is in {}, which scopes must include",
+                    entity.scope
+                ))
+            })?;
         let filter = FactFilter {
             as_of,
             known_at: None,
@@ -288,7 +417,7 @@ impl Services {
             .store
             .neighbors_with_mentions(
                 &caller.ctx,
-                scopes,
+                &scopes,
                 id,
                 depth.unwrap_or(DEFAULT_DEPTH),
                 &filter,
@@ -306,19 +435,31 @@ impl Services {
         limit: Option<i64>,
     ) -> ApiResult<Vec<Fact>> {
         caller.require_admin()?;
-        let selection = caller.select_scopes(scopes)?;
+        let selections = caller.select_scopes(scopes, Caller::require_admin)?;
         let limit = limit.unwrap_or(DEFAULT_QUARANTINE_PAGE);
         if !(1..=MAX_QUARANTINE_PAGE).contains(&limit) {
             return Err(ApiError::invalid_input(format!(
                 "limit must be in 1..={MAX_QUARANTINE_PAGE}, got {limit}"
             )));
         }
-        let mut facts = self
-            .store
-            .list_quarantined_matching(&caller.ctx, &selection.exact, &selection.prefixes, limit)
-            .await?;
-        // `select_scopes` already narrowed the query. This holds even if that logic is ever wrong.
-        facts.retain(|fact| caller.may_read(&fact.scope));
+        let mut facts = Vec::new();
+        for (memory, selection) in selections {
+            let mut held = self
+                .store
+                .list_quarantined_matching(
+                    &memory.ctx,
+                    &selection.exact,
+                    &selection.prefixes,
+                    limit,
+                )
+                .await?;
+            // `select_scopes` already narrowed the query. This holds even if that logic is ever wrong.
+            held.retain(|fact| memory.may_read(&fact.scope));
+            facts.append(&mut held);
+        }
+        // Oldest first, as the store lists them.
+        facts.sort_by_key(|fact| (fact.recorded_at, fact.id));
+        facts.truncate(limit as usize);
         Ok(facts)
     }
 
@@ -328,7 +469,8 @@ impl Services {
     /// head (SPEC section 5).
     pub async fn approve(&self, caller: &Caller, id: Uuid) -> ApiResult<Fact> {
         caller.require_admin()?;
-        let fact = self.get_fact(caller, id).await?;
+        let (caller, fact) = self.fact_in(caller, id).await?;
+        caller.require_admin()?;
         require_trust(caller, "fact", fact.trust)?;
         if let Some(target) = fact.pending_supersede_of {
             let target = self.store.get_fact(&caller.ctx, target).await?;
@@ -339,7 +481,8 @@ impl Services {
 
     pub async fn reject(&self, caller: &Caller, id: Uuid) -> ApiResult<Fact> {
         caller.require_admin()?;
-        let fact = self.get_fact(caller, id).await?;
+        let (caller, fact) = self.fact_in(caller, id).await?;
+        caller.require_admin()?;
         require_trust(caller, "fact", fact.trust)?;
         Ok(self.store.reject_fact(&caller.ctx, id).await?)
     }
@@ -425,7 +568,7 @@ impl Services {
         prefix: Option<&str>,
         limit: Option<i64>,
     ) -> ApiResult<Vec<PageSummary>> {
-        caller.require_scope(scope)?;
+        let caller = caller.within(scope)?;
         let limit = limit.unwrap_or(DEFAULT_PAGE_LIST);
         if !(1..=MAX_PAGE_LIST).contains(&limit) {
             return Err(ApiError::invalid_input(format!(
@@ -445,7 +588,7 @@ impl Services {
         slug: &str,
         version: Option<i64>,
     ) -> ApiResult<Page> {
-        caller.require_scope(scope)?;
+        let caller = caller.within(scope)?;
         validate_slug(slug)?;
         if let Some(version) = version.filter(|version| *version < 1) {
             return Err(ApiError::invalid_input(format!(
@@ -468,7 +611,7 @@ impl Services {
         slug: &str,
         req: PageWriteRequest,
     ) -> ApiResult<PageWriteResponse> {
-        caller.require_scope(scope)?;
+        let caller = caller.within(scope)?;
         if caller.key.max_trust < Trust::Agent {
             return Err(ApiError::forbidden(
                 "writing a page requires at least agent trust",
@@ -502,7 +645,7 @@ impl Services {
         scope: &Scope,
         slug: &str,
     ) -> ApiResult<Vec<PageVersion>> {
-        caller.require_scope(scope)?;
+        let caller = caller.within(scope)?;
         validate_slug(slug)?;
         Ok(self.store.page_versions(&caller.ctx, scope, slug).await?)
     }
@@ -510,7 +653,7 @@ impl Services {
     /// As with invalidation, a key that cannot add to a user or shared scope without review must
     /// not delete from it either.
     pub async fn delete_page(&self, caller: &Caller, scope: &Scope, slug: &str) -> ApiResult<()> {
-        caller.require_scope(scope)?;
+        let caller = caller.within(scope)?;
         validate_slug(slug)?;
         let (needed, refusal) = match scope {
             Scope::Agent(_) => (Trust::Agent, "deleting an agent page requires agent trust"),
@@ -534,51 +677,36 @@ impl Services {
         limit: Option<i64>,
     ) -> ApiResult<Vec<PendingPageVersion>> {
         caller.require_admin()?;
-        let selection = caller.select_scopes(scopes)?;
+        let selections = caller.select_scopes(scopes, Caller::require_admin)?;
         let limit = limit.unwrap_or(DEFAULT_QUARANTINE_PAGE);
         if !(1..=MAX_QUARANTINE_PAGE).contains(&limit) {
             return Err(ApiError::invalid_input(format!(
                 "limit must be in 1..={MAX_QUARANTINE_PAGE}, got {limit}"
             )));
         }
-        let mut exact = selection.exact;
-        if !selection.prefixes.is_empty() {
+        let mut versions = Vec::new();
+        for (memory, selection) in selections {
             // Every scope holding a page, so a scope whose only page waits for its first review
             // is still covered.
-            for scope in self.store.page_scopes(&caller.ctx).await? {
-                let name = scope.to_string();
-                let covered = selection
-                    .prefixes
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix.as_str()));
-                if covered && !exact.contains(&scope) {
-                    exact.push(scope);
-                }
-            }
+            let held = if selection.prefixes.is_empty() {
+                Vec::new()
+            } else {
+                self.store.page_scopes(&memory.ctx).await?
+            };
+            let exact = selection.covering(memory, held);
+            let mut held = self
+                .store
+                .list_quarantined_pages(&memory.ctx, &exact, limit)
+                .await?;
+            held.retain(|pending| memory.may_read(&pending.version.scope));
+            versions.append(&mut held);
         }
-        // `select_scopes` already narrowed the list. This holds even if that logic is ever wrong.
-        exact.retain(|scope| caller.may_read(scope));
-        let mut versions = self
-            .store
-            .list_quarantined_pages(&caller.ctx, &exact, limit)
-            .await?;
-        versions.retain(|pending| caller.may_read(&pending.version.scope));
+        versions.sort_by_key(|pending| {
+            let version = &pending.version;
+            (version.edited_at, version.page_id, version.version)
+        });
+        versions.truncate(limit as usize);
         Ok(versions)
-    }
-
-    /// A version in a scope the key cannot read is 404, as a fact loaded by id is.
-    async fn visible_page_version(
-        &self,
-        caller: &Caller,
-        page_id: Uuid,
-        version: i64,
-    ) -> ApiResult<PageVersion> {
-        let found = self
-            .store
-            .get_page_version(&caller.ctx, page_id, version)
-            .await?;
-        caller.require_visible(&found.scope)?;
-        Ok(found)
     }
 
     /// Approving replaces the current version, so the key must reach its trust as well.
@@ -589,7 +717,8 @@ impl Services {
         version: i64,
     ) -> ApiResult<Page> {
         caller.require_admin()?;
-        let pending = self.visible_page_version(caller, page_id, version).await?;
+        let (caller, pending) = self.page_version_in(caller, page_id, version).await?;
+        caller.require_admin()?;
         require_trust(caller, "page version", pending.trust)?;
         match self
             .store
@@ -613,7 +742,8 @@ impl Services {
         version: i64,
     ) -> ApiResult<PageVersion> {
         caller.require_admin()?;
-        let pending = self.visible_page_version(caller, page_id, version).await?;
+        let (caller, pending) = self.page_version_in(caller, page_id, version).await?;
+        caller.require_admin()?;
         require_trust(caller, "page version", pending.trust)?;
         Ok(self
             .store
@@ -636,7 +766,7 @@ impl Services {
         caller: &Caller,
         req: InsightWriteRequest,
     ) -> ApiResult<InsightWriteResponse> {
-        caller.require_scope(&req.scope)?;
+        let caller = caller.within(&req.scope)?;
         let mut statement = req.statement;
         let redacted = redact(&mut statement);
         // Checked after masking, so a refused statement costs no embedder call. The store checks
@@ -677,11 +807,8 @@ impl Services {
         }
     }
 
-    /// An insight in a scope the key cannot read is 404, as a fact loaded by id is.
     pub async fn get_insight(&self, caller: &Caller, id: Uuid) -> ApiResult<InsightDetail> {
-        let detail = self.store.get_insight(&caller.ctx, id).await?;
-        caller.require_visible(&detail.insight.scope)?;
-        Ok(detail)
+        Ok(self.insight_in(caller, id).await?.1)
     }
 
     pub async fn list_insights(
@@ -690,18 +817,30 @@ impl Services {
         scopes: &[Scope],
         filter: &InsightFilter,
         limit: Option<i64>,
-    ) -> ApiResult<Vec<Insight>> {
-        caller.require_scopes(scopes)?;
+    ) -> ApiResult<InsightsAnswer> {
+        let split = caller.split(scopes)?;
         let limit = limit.unwrap_or(DEFAULT_INSIGHT_LIST);
         if !(1..=MAX_INSIGHT_LIST).contains(&limit) {
             return Err(ApiError::invalid_input(format!(
                 "limit must be in 1..={MAX_INSIGHT_LIST}, got {limit}"
             )));
         }
-        Ok(self
-            .store
-            .list_insights(&caller.ctx, scopes, filter, limit)
-            .await?)
+        let mut insights = Vec::new();
+        for (memory, scopes) in &split.parts {
+            insights.append(
+                &mut self
+                    .store
+                    .list_insights(&memory.ctx, scopes, filter, limit)
+                    .await?,
+            );
+        }
+        // Newest first, as the store lists them.
+        insights.sort_by_key(|insight| std::cmp::Reverse((insight.recorded_at, insight.id)));
+        insights.truncate(limit as usize);
+        Ok(InsightsAnswer {
+            insights,
+            scopes_skipped: split.skipped,
+        })
     }
 
     /// Confirming is a write: the store checks the new sources and recomputes trust from the same
@@ -712,7 +851,7 @@ impl Services {
         id: Uuid,
         sources: &[InsightSourceRef],
     ) -> ApiResult<Insight> {
-        self.get_insight(caller, id).await?;
+        let (caller, _) = self.insight_in(caller, id).await?;
         Ok(self
             .store
             .confirm_insight(&caller.ctx, id, sources, Self::insight_writer_trust(caller))
@@ -736,7 +875,7 @@ impl Services {
                 "reason must be 1 to {MAX_RETIRE_REASON} characters, with no NUL"
             )));
         }
-        let detail = self.get_insight(caller, id).await?;
+        let (caller, detail) = self.insight_in(caller, id).await?;
         require_trust(caller, "insight", detail.insight.trust)?;
         if caller.key.max_trust < Trust::User && !matches!(detail.insight.scope, Scope::Agent(_)) {
             return Err(ApiError::forbidden(
@@ -755,37 +894,35 @@ impl Services {
         limit: Option<i64>,
     ) -> ApiResult<Vec<Insight>> {
         caller.require_admin()?;
-        let selection = caller.select_scopes(scopes)?;
+        let selections = caller.select_scopes(scopes, Caller::require_admin)?;
         let limit = limit.unwrap_or(DEFAULT_QUARANTINE_PAGE);
         if !(1..=MAX_QUARANTINE_PAGE).contains(&limit) {
             return Err(ApiError::invalid_input(format!(
                 "limit must be in 1..={MAX_QUARANTINE_PAGE}, got {limit}"
             )));
         }
-        let mut exact = selection.exact;
-        if !selection.prefixes.is_empty() {
+        let mut insights = Vec::new();
+        for (memory, selection) in selections {
             // Scope summaries list every scope holding an insight, in any status.
-            for summary in self.store.scope_summaries(&caller.ctx).await? {
-                let name = summary.scope.to_string();
-                let covered = selection
-                    .prefixes
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix.as_str()));
-                if covered && !exact.contains(&summary.scope) {
-                    exact.push(summary.scope);
-                }
+            let held = if selection.prefixes.is_empty() {
+                Vec::new()
+            } else {
+                let summaries = self.store.scope_summaries(&memory.ctx).await?;
+                summaries.into_iter().map(|summary| summary.scope).collect()
+            };
+            let exact = selection.covering(memory, held);
+            if exact.is_empty() {
+                continue;
             }
+            let mut held = self
+                .store
+                .list_quarantined_insights(&memory.ctx, &exact, limit)
+                .await?;
+            held.retain(|insight| memory.may_read(&insight.scope));
+            insights.append(&mut held);
         }
-        // `select_scopes` already narrowed the list. This holds even if that logic is ever wrong.
-        exact.retain(|scope| caller.may_read(scope));
-        if exact.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut insights = self
-            .store
-            .list_quarantined_insights(&caller.ctx, &exact, limit)
-            .await?;
-        insights.retain(|insight| caller.may_read(&insight.scope));
+        insights.sort_by_key(|insight| (insight.recorded_at, insight.id));
+        insights.truncate(limit as usize);
         Ok(insights)
     }
 
@@ -793,7 +930,8 @@ impl Services {
     /// insight's trust too.
     pub async fn approve_insight(&self, caller: &Caller, id: Uuid) -> ApiResult<Insight> {
         caller.require_admin()?;
-        let detail = self.get_insight(caller, id).await?;
+        let (caller, detail) = self.insight_in(caller, id).await?;
+        caller.require_admin()?;
         require_trust(caller, "insight", detail.insight.trust)?;
         if let Some(target) = detail.insight.pending_supersede_of {
             let target = self.store.get_insight(&caller.ctx, target).await?;
@@ -804,7 +942,8 @@ impl Services {
 
     pub async fn reject_insight(&self, caller: &Caller, id: Uuid) -> ApiResult<Insight> {
         caller.require_admin()?;
-        let detail = self.get_insight(caller, id).await?;
+        let (caller, detail) = self.insight_in(caller, id).await?;
+        caller.require_admin()?;
         require_trust(caller, "insight", detail.insight.trust)?;
         Ok(self.store.reject_insight(&caller.ctx, id).await?)
     }
@@ -814,7 +953,7 @@ impl Services {
         caller: &Caller,
         req: ReflectBatchRequest,
     ) -> ApiResult<ReflectBatch> {
-        caller.require_scope(&req.scope)?;
+        let caller = caller.within(&req.scope)?;
         let limit = req.limit.unwrap_or(REFLECT_BATCH_DEFAULT);
         if !(1..=REFLECT_BATCH_MAX).contains(&limit) {
             return Err(ApiError::invalid_input(format!(
@@ -832,7 +971,7 @@ impl Services {
         caller: &Caller,
         req: ReflectDeclineRequest,
     ) -> ApiResult<()> {
-        caller.require_scope(&req.scope)?;
+        let caller = caller.within(&req.scope)?;
         let hex = req.fact_set.len() == 64
             && req
                 .fact_set
@@ -858,7 +997,7 @@ impl Services {
     ) -> ApiResult<PurgeReport> {
         caller.require_admin()?;
         let scope = parse_scope("user", user_id)?;
-        caller.require_scope(&scope)?;
+        let caller = caller.within(&scope)?;
         if let Some(highest) = self
             .store
             .highest_trust_in_scope(&caller.ctx, &scope)
@@ -904,5 +1043,5 @@ fn parse_scope(kind: &str, id: &str) -> ApiResult<Scope> {
 }
 
 fn require_agent(caller: &Caller, agent_id: &str) -> ApiResult<()> {
-    caller.require_scope(&parse_scope("agent", agent_id)?)
+    caller.within(&parse_scope("agent", agent_id)?).map(|_| ())
 }

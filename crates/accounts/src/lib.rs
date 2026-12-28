@@ -2,6 +2,7 @@
 //! docs/adr/0010-accounts.md.
 
 mod oidc;
+mod teams;
 pub mod token;
 
 use std::time::Duration;
@@ -14,6 +15,9 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use uuid::Uuid;
 
 pub use oidc::OidcSettings;
+pub use teams::{
+    is_team_scope, is_team_tenant, Invite, InviteLook, Membership, Role, Team, TeamMember, TeamPage,
+};
 
 const MAX_CONNECTIONS: u32 = 5;
 const SIGN_IN_TTL: Duration = Duration::from_secs(600);
@@ -36,6 +40,12 @@ pub enum Error {
     SignupClosed,
     #[error("not found")]
     NotFound,
+    /// The person may not do this in the team. The text is shown to them.
+    #[error("{0}")]
+    NotAllowed(&'static str),
+    /// The text is shown to the person.
+    #[error("{0}")]
+    InvalidInput(String),
     #[error("{0}")]
     Internal(String),
     #[error("database: {0}")]
@@ -82,7 +92,13 @@ pub fn personal_tenant(user: Uuid) -> String {
 }
 
 pub fn is_personal_tenant(tenant: &str) -> bool {
-    tenant.starts_with(PERSONAL_TENANT_PREFIX)
+    personal_user(tenant).is_some()
+}
+
+/// The person a personal tenant belongs to.
+pub fn personal_user(tenant: &str) -> Option<Uuid> {
+    let id = tenant.strip_prefix(PERSONAL_TENANT_PREFIX)?;
+    Uuid::try_parse(id).ok()
 }
 
 /// The person behind a request, and the session it came with.
@@ -475,9 +491,11 @@ impl Accounts {
 
     // ---- The end of an account ----------------------------------------------------------------
 
-    /// Sessions, keys and identities go with the user row, by their foreign keys.
+    /// Sessions, keys, identities, memberships and invites go with the user row, by their foreign keys.
+    /// Refused while a team would be left without an owner.
     pub async fn delete_user(&self, user: Uuid) -> Result<()> {
         let mut tx = self.pool.begin().await?;
+        teams::leave_all(&mut tx, user).await?;
         memoryos_store::delete_tenant(&mut tx, &personal_tenant(user))
             .await
             .map_err(|e| Error::Internal(e.to_string()))?;

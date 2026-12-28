@@ -349,8 +349,7 @@ async fn candidates(
     Extension(caller): Extension<Caller>,
     ApiJson(req): ApiJson<CandidatesRequest>,
 ) -> ApiResult<impl IntoResponse> {
-    let facts = state.services.candidates(&caller, req).await?;
-    Ok(Json(json!({"facts": facts})))
+    Ok(Json(state.services.candidates(&caller, req).await?))
 }
 
 async fn commit(
@@ -710,11 +709,12 @@ async fn list_insights(
         level: query.level,
         status: query.status,
     };
-    let insights = state
-        .services
-        .list_insights(&caller, &scopes, &filter, query.limit)
-        .await?;
-    Ok(Json(json!({"insights": insights})))
+    Ok(Json(
+        state
+            .services
+            .list_insights(&caller, &scopes, &filter, query.limit)
+            .await?,
+    ))
 }
 
 async fn write_insight(

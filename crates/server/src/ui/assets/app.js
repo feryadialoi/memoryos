@@ -217,8 +217,12 @@ async function loadScopes() {
   // A scope whose only page waits for its first review is not in the scope list. Show it anyway.
   for (const scope of pending.keys()) {
     if (!S.scopes.some((item) => item.scope === scope)) {
-      S.scopes.push({ scope, current: 0, past: 0, quarantined: 0, entities: 0, blocks: 0, pages: 0 });
+      S.scopes.push(emptySpace(scope));
     }
+  }
+  // Nor is a team nobody saved anything to yet.
+  for (const { slug } of (CLOUD && account?.teams) || []) {
+    if (!S.scopes.some((item) => item.scope === TEAM_SPACE + slug)) S.scopes.push(emptySpace(TEAM_SPACE + slug));
   }
   if (!S.scope || !current()) S.scope = S.scopes[0]?.scope ?? null;
 }
@@ -267,6 +271,7 @@ async function loadFacts(reset) {
 
 async function loadTab() {
   if (!S.scope) return;
+  if (teamOf(S.scope)) await loadPeople(teamOf(S.scope).slug);
   if (S.tab === "facts") await loadFacts(true);
   if (S.tab === "map") {
     const body = await api(`graph?${scopeQuery()}`).catch((error) => {
@@ -387,8 +392,9 @@ async function loadPage(slug, version) {
 // ---- Actions ----------------------------------------------------------------------------------
 
 function guarded(work) {
-  return work().catch((error) => {
+  return work().catch(async (error) => {
     if (CLOUD && error.status === 401) showSignIn();
+    else if (CLOUD && await leftTeam(error)) return;
     else if (error.status === 0 || error.code === "server_unreachable" || error.status === 401) {
       S.offline = error.message;
       render();
@@ -399,7 +405,7 @@ function guarded(work) {
 }
 
 function selectScope(scope) {
-  accountOpen = false;
+  cloudPage = null;
   S.scope = scope;
   S.drawer = null;
   S.ask = null;
@@ -412,12 +418,13 @@ function selectScope(scope) {
   S.pageFilter = "";
   const summary = current();
   if (S.tab === "notes" && !summary?.blocks) S.tab = "facts";
+  if (S.tab === "review" && !reviewsHere(scope)) S.tab = "facts";
   render();
   return guarded(async () => { await loadTab(); S.offline = null; render(); });
 }
 
 function selectTab(tab) {
-  accountOpen = false;
+  cloudPage = null;
   if (tab === "pages" && S.tab === "pages") S.page = null;
   S.tab = tab;
   S.ask = null;
@@ -612,15 +619,17 @@ function retireInsight(insight) {
 }
 
 // What a quiet refresh compares to decide whether the open tab needs loading again.
-const countsSignature = () => JSON.stringify([S.scopes, [...S.pendingPages], [...S.pendingInsights]]);
+const countsSignature = () => JSON.stringify([S.scopes, [...S.pendingPages], [...S.pendingInsights], account?.teams]);
 
 async function refresh(quiet) {
   await guarded(async () => {
+    // The teams first: the list of spaces shows them.
+    if (CLOUD && !(await loadAccount())) return showSignIn();
     await Promise.all([loadScopes(), loadHealth()]);
     const recovered = Boolean(S.offline);
     S.offline = null;
-    // The account page shows no memory, so new facts must not redraw it. They show once it closes.
-    if (accountOpen) return renderRail();
+    // These pages show no memory, so new facts must not redraw them. They show once the page closes.
+    if (cloudPage) return renderRail();
     const signature = countsSignature();
     const changed = recovered || signature !== S.signature;
     S.signature = signature;
@@ -654,8 +663,8 @@ function render() {
     h("main", { class: "main" },
       S.offline && h("div", { class: "banner", role: "alert" }, S.offline),
       h("div", { class: "mobile-account" }, accountButton()),
-      accountOpen
-        ? h("div", { class: "body" }, renderAccount())
+      cloudPage
+        ? h("div", { class: "body" }, cloudPage === "team" ? renderTeam() : renderAccount())
         : [renderHead(), h("div", { class: `body${S.tab === "map" && !S.ask && S.scope ? " flush" : ""}`, id: "body" })])));
   renderRail();
   renderBody();
@@ -671,12 +680,14 @@ function renderRail() {
     h("div", { class: "brand" },
       h("img", { class: "brand-mark", alt: "", src: document.querySelector("link[rel=icon]").href }), "MemoryOS"),
     groups.map(([kind, title]) => {
-      const items = S.scopes.filter((item) => scopeParts(item.scope).kind === kind);
+      const items = S.scopes.filter((item) => scopeParts(item.scope).kind === kind && !teamOf(item.scope));
       // A new space starts in the editor of this computer, which a server does not have.
       if (kind === "shared" && !CLOUD) return h("div", { class: "rail-group" }, h("h2", {}, title), items.map(renderSpace), renderNewSpace());
       if (!items.length) return null;
       return h("div", { class: "rail-group" }, h("h2", {}, title), items.map(renderSpace));
     }),
+    CLOUD && h("div", { class: "rail-group" }, h("h2", {}, "Teams"),
+      S.scopes.filter((item) => teamOf(item.scope)).sort((a, b) => spaceName(a.scope).localeCompare(spaceName(b.scope))).map(renderSpace), renderNewTeam()),
     S.truncated && h("p", { class: "help" }, "Showing the 500 most recently used spaces."),
     accountButton(),
     h("div", { class: "rail-foot" }, healthDot(), h("span", {}, healthLabel()), h("span", { class: "spacer" }),
@@ -694,6 +705,14 @@ function openDialog({ title, intro, fields, submit, onSubmit }) {
   const inputs = fields.map((field) => h("input", {
     class: "dialog-input", id: `dialog-${field.name}`, placeholder: field.placeholder, autocomplete: "off", spellcheck: "false",
   }));
+  // A field that follows another is filled from it until the person types there.
+  for (const [i, field] of fields.entries()) {
+    const source = field.follows && inputs[fields.findIndex((other) => other.name === field.follows)];
+    if (!source) continue;
+    let typed = false;
+    inputs[i].addEventListener("input", () => { typed = inputs[i].value !== ""; });
+    source.addEventListener("input", () => { if (!typed) inputs[i].value = field.derive(source.value); });
+  }
   const error = h("p", { class: "dialog-error", role: "alert" });
   const close = () => dialog.close();
   const send = () => {
@@ -745,9 +764,9 @@ function renderNewSpace() {
 }
 
 function renderSpace(item) {
-  const { name } = scopeParts(item.scope);
+  const name = spaceName(item.scope);
   return h("button", {
-    class: "space", title: item.scope, "aria-current": item.scope === S.scope ? "true" : null,
+    class: "space", title: item.scope, "aria-current": item.scope === S.scope && cloudPage !== "account" ? "true" : null,
     onclick: () => selectScope(item.scope),
   },
     h("span", { class: "space-avatar" }, name.slice(0, 1)),
@@ -773,9 +792,12 @@ function renderHead() {
   if (!summary) {
     return h("header", { class: "head" }, h("div", { class: "head-top" }, h("h1", {}, "MemoryOS")));
   }
-  const { name, kind } = scopeParts(summary.scope);
+  const { kind } = scopeParts(summary.scope);
+  const inTeam = teamOf(summary.scope);
+  const reviews = reviewsHere(summary.scope);
   const waiting = waitingIn(summary);
-  const tabs = [["facts", "Facts"], ["map", "Map"], ["timeline", "Timeline"], ["pages", "Knowledge"], ["insights", "Insights"], ["review", "Review"]];
+  const tabs = [["facts", "Facts"], ["map", "Map"], ["timeline", "Timeline"], ["pages", "Knowledge"], ["insights", "Insights"]];
+  if (reviews) tabs.push(["review", "Review"]);
   if (summary.blocks > 0) tabs.push(["notes", "Agent notes"]);
   // A server from before insights does not count them.
   const insights = typeof summary.insights === "number" ? summary.insights : null;
@@ -783,12 +805,13 @@ function renderHead() {
     h("select", {
       class: "mobile-select", "aria-label": "Memory space",
       onchange: (event) => selectScope(event.target.value),
-    }, S.scopes.map((item) => h("option", { value: item.scope, selected: item.scope === S.scope }, item.scope))),
-    h("div", { class: "head-top" }, h("h1", {}, name), h("span", { class: "scope-code" }, `${kind} space`)),
-    h("div", { class: `stats${insights === null ? "" : " five"}` },
+    }, S.scopes.map((item) => h("option", { value: item.scope, selected: item.scope === S.scope }, teamOf(item.scope) ? `${spaceName(item.scope)} (team)` : item.scope))),
+    h("div", { class: "head-top" }, h("h1", {}, spaceName(summary.scope)), h("span", { class: "scope-code" }, inTeam ? "team space" : `${kind} space`),
+      inTeam && h("button", { class: "btn head-action", onclick: () => openTeam(inTeam.slug) }, reviews ? "Members and invites" : "Members")),
+    h("div", { class: `stats${insights !== null && reviews ? " five" : ""}` },
       stat(summary.current, "Known now", () => showFacts("current")),
       stat(summary.past, "Replaced or ended", () => showFacts("past")),
-      stat(waiting, "Waiting for review", () => selectTab("review"), waiting > 0),
+      reviews && stat(waiting, "Waiting for review", () => selectTab("review"), waiting > 0),
       stat(summary.entities, "People and things", () => selectTab("map")),
       insights !== null && stat(insights, "Insights", () => showInsights("active"))),
     h("div", { class: "ask" }, icon(ICONS.search),
@@ -2119,7 +2142,7 @@ function renderInsightReview({ insight, sources, replaces }) {
     h("div", { class: "meta" },
       h("span", {}, LEVEL[insight.level]?.[0] || insight.level),
       h("span", {}, TRUST[insight.trust]?.[0] || insight.trust),
-      h("span", {}, `by ${insight.written_by}`),
+      h("span", {}, `by ${writtenBy(insight.written_by)}`),
       h("span", {}, `added ${ago(insight.recorded_at)}`)),
     replaces && h("div", { class: "quote" }, h("span", { class: "quote-label" }, "Would replace"), replaces.statement),
     h("div", { class: "quote" }, h("span", { class: "quote-label" }, `Built on ${insight.sources.length} source${insight.sources.length === 1 ? "" : "s"}`),
@@ -2158,7 +2181,7 @@ function renderPageEdit({ version, current }) {
       h("span", {}, `version ${version.version}`),
       h("span", {}, base),
       h("span", {}, TRUST[version.trust]?.[0] || version.trust),
-      h("span", {}, `by ${version.edited_by}`),
+      h("span", {}, `by ${writtenBy(version.edited_by)}`),
       h("span", {}, `added ${ago(version.edited_at)}`)),
     version.summary && h("div", { class: "quote" }, h("span", { class: "quote-label" }, "What changed"), version.summary),
     conflict && h("div", { class: "alert", role: "alert" }, VERSION_CONFLICT),
@@ -2348,7 +2371,7 @@ function renderPage() {
           h("span", { class: `pill ${older ? "past" : "current"}` }, older ? "Older version" : "Current"),
           h("span", {}, `version ${data.version}`),
           h("span", {}, TRUST[data.trust]?.[0] || data.trust),
-          h("span", {}, `by ${data.edited_by}`),
+          h("span", {}, `by ${writtenBy(data.edited_by)}`),
           h("span", { title: data.edited_at }, `edited ${ago(data.edited_at)}`)),
         data.summary && h("div", { class: "quote" }, h("span", { class: "quote-label" }, "What changed"), data.summary),
         renderPageBody(data.body)),
@@ -2385,7 +2408,7 @@ function renderVersionRow(item, shown) {
   const readable = item.status === "active" || item.status === "superseded";
   const content = [
     h("div", { class: "version-top" }, h("strong", {}, `Version ${item.version}`), h("span", { class: `pill ${kind}` }, label)),
-    h("div", { class: "meta" }, h("span", {}, `by ${item.edited_by}`), h("span", {}, ago(item.edited_at))),
+    h("div", { class: "meta" }, h("span", {}, `by ${writtenBy(item.edited_by)}`), h("span", {}, ago(item.edited_at))),
     item.summary && h("div", { class: "version-summary" }, item.summary),
   ];
   if (item.status === "quarantined") {
@@ -2510,7 +2533,7 @@ function renderInsightDrawer({ insight }) {
       h("dt", {}, "True from"), h("dd", {}, date(insight.valid_from)),
       insight.valid_to && [h("dt", {}, "Until"), h("dd", {}, date(insight.valid_to))],
       h("dt", {}, "Learned"), h("dd", {}, `${date(insight.recorded_at)} (${ago(insight.recorded_at)})`),
-      h("dt", {}, "Written by"), h("dd", {}, insight.written_by),
+      h("dt", {}, "Written by"), h("dd", {}, writtenBy(insight.written_by)),
       h("dt", {}, "Trust"), h("dd", {}, trust[0], trust[1] && h("div", { class: "help" }, trust[1])),
       h("dt", {}, "Space"), h("dd", {}, insight.scope)),
     insight.superseded_by && h("div", { class: "section" },
@@ -2532,7 +2555,7 @@ function renderInsightDrawer({ insight }) {
       h("button", { class: "btn primary", onclick: (event) => { event.target.disabled = true; decideInsight(insight.id, "approve"); } }, "Approve"),
       h("button", { class: "btn danger", onclick: (event) => { event.target.disabled = true; decideInsight(insight.id, "reject"); } }, "Reject")),
     (insight.status === "active" || insight.status === "stale") && h("div", { class: "actions" },
-      h("button", { class: "btn danger", onclick: () => retireInsight(insight) }, "Retire")));
+      reviewsHere(insight.scope) && h("button", { class: "btn danger", onclick: () => retireInsight(insight) }, "Retire")));
 }
 
 // One source as it is now: a fact or a lower insight, which opens in this drawer. What changed is
@@ -2581,6 +2604,7 @@ async function start() {
     // The session is a cookie this script cannot read. The header only shows the request is ours.
     S.token = "page";
     readSignInProblem();
+    readInvite();
     await guarded(loadAccount);
   } else if (match) {
     S.token = decodeURIComponent(match[1]);
@@ -2598,9 +2622,12 @@ async function start() {
     await loadTab();
     render();
   });
+  await offerInvite();
   const signedOut = () => CLOUD && !account;
   setInterval(() => { if (!document.hidden && !signedOut()) refresh(true); }, REFRESH_MS);
   addEventListener("focus", () => { if (!signedOut()) refresh(true); });
+  // An invite link opened in this tab changes only the end of the address, which loads nothing.
+  if (CLOUD) addEventListener("hashchange", () => { readInvite(); offerInvite(); });
 }
 
 start();
