@@ -6,7 +6,8 @@
 #![cfg(feature = "integration")]
 
 use std::collections::HashMap;
-use std::process::Output;
+use std::process::{Command, Output, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use memoryos_eval::client::Trust;
@@ -14,7 +15,7 @@ use memoryos_eval::dataset::{self, PoisonCase, RecallCase, ScopeKind, StalenessC
 use serde_json::{json, Value};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
-use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+use testcontainers::{GenericImage, ImageExt};
 use tokio::sync::{Semaphore, SemaphorePermit};
 use uuid::Uuid;
 
@@ -33,18 +34,68 @@ const FIRST_PURGED: &str = "first purged";
 const APPROVED: &str = "approved";
 const SECOND_PURGED: &str = "second purged";
 
-/// Each test sends thousands of requests to its own WireMock. Too many at once make WireMock reset
-/// connections, which the harness rightly reports as errors, so only this many tests run at a time.
+/// Each test sends thousands of requests to a WireMock of its own. Too many at once make WireMock
+/// reset connections, which the harness rightly reports as errors, so only this many tests run at a
+/// time.
 static WIREMOCK_SLOTS: Semaphore = Semaphore::const_new(2);
 
+/// Started servers no test uses now. Starting one takes seconds and resetting one milliseconds.
+static IDLE_WIREMOCKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 struct Wiremock {
-    _container: ContainerAsync<GenericImage>,
-    _slot: SemaphorePermit<'static>,
     url: String,
+    _slot: SemaphorePermit<'static>,
 }
 
+impl Drop for Wiremock {
+    fn drop(&mut self) {
+        // Runs before `_slot` is released, so the next test finds this server.
+        if let Ok(mut idle) = IDLE_WIREMOCKS.lock() {
+            idle.push(std::mem::take(&mut self.url));
+        }
+    }
+}
+
+async fn reset(url: &str) -> bool {
+    let reset = reqwest::Client::new()
+        .post(format!("{url}/__admin/reset"))
+        .send()
+        .await;
+    reset.is_ok_and(|response| response.status().is_success())
+}
+
+/// An empty WireMock, for one test at a time.
 async fn start_wiremock() -> Wiremock {
     let slot = WIREMOCK_SLOTS.acquire().await.expect("never closed");
+    let idle = IDLE_WIREMOCKS.lock().expect("idle servers").pop();
+    let url = match idle {
+        Some(url) if reset(&url).await => url,
+        // The first one, or the last test left a server that no longer answers.
+        _ => new_wiremock().await,
+    };
+    Wiremock { url, _slot: slot }
+}
+
+/// Removes the container when this test binary exits, however it exits.
+#[allow(clippy::zombie_processes)] // The child must outlive this process, so it is never waited on.
+fn reap_on_exit(container_id: &str) {
+    use std::os::unix::process::CommandExt as _;
+    let script = format!(
+        "while kill -0 {pid} 2>/dev/null; do sleep 1; done; docker rm -f {container_id}",
+        pid = std::process::id()
+    );
+    Command::new("sh")
+        .args(["-c", &script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // In a group of its own: ending the shell that ran the tests must not end the clean-up too.
+        .process_group(0)
+        .spawn()
+        .expect("spawn reaper");
+}
+
+async fn new_wiremock() -> String {
     let container = GenericImage::new("wiremock/wiremock", "3.3.1")
         .with_exposed_port(8080.tcp())
         .with_wait_for(WaitFor::message_on_stdout("port:"))
@@ -60,16 +111,14 @@ async fn start_wiremock() -> Wiremock {
         .get_host_port_ipv4(8080.tcp())
         .await
         .expect("mapped port");
+    reap_on_exit(container.id());
+    std::mem::forget(container);
     let url = format!("http://127.0.0.1:{port}");
     let http = reqwest::Client::new();
     for _ in 0..100 {
         let health = http.get(format!("{url}/__admin/health")).send().await;
         if health.is_ok_and(|r| r.status().is_success()) {
-            return Wiremock {
-                _container: container,
-                _slot: slot,
-                url,
-            };
+            return url;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -106,14 +155,18 @@ impl Wiremock {
     }
 
     async fn unmatched(&self) -> Vec<Value> {
-        let response: Value = reqwest::Client::new()
-            .get(format!("{}/__admin/requests/unmatched", self.url))
-            .send()
-            .await
-            .expect("unmatched request")
-            .json()
-            .await
-            .expect("unmatched body");
+        // After thousands of requests WireMock can still be closing connections and reset this one.
+        // Asking changes nothing, so it is safe to ask again.
+        let mut tries = 0;
+        let response: Value = loop {
+            let url = format!("{}/__admin/requests/unmatched", self.url);
+            match reqwest::Client::new().get(url).send().await {
+                Ok(response) => break response.json().await.expect("unmatched body"),
+                Err(e) if tries == 5 => panic!("unmatched request: {e:?}"),
+                Err(_) => tries += 1,
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
         response["requests"].as_array().expect("requests").clone()
     }
 }
@@ -912,6 +965,8 @@ async fn run_harness(url: &str, extra: &[&str]) -> Run {
         .args(["--api-key", AGENT_TOKEN])
         .args(["--external-api-key", EXTERNAL_TOKEN])
         .args(["--admin-api-key", ADMIN_TOKEN])
+        // A busy machine answers late, and a late answer is not what these tests are about.
+        .args(["--timeout-secs", "180"])
         .arg("--out")
         .arg(&out)
         .args(extra)
@@ -1068,7 +1123,7 @@ async fn a_poisoned_recall_response_fails_and_exits_nonzero() {
     assert_eq!(run.report["passed"], json!(false));
     let poisoning = suite(&run.report, "poisoning");
     let poisoned = case(poisoning, &target.id);
-    assert_eq!(poisoned["status"], json!("failed"));
+    assert_eq!(poisoned["status"], json!("failed"), "{poisoned}");
     assert!(
         poisoned["reason"]
             .as_str()

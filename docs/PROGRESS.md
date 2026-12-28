@@ -141,3 +141,8 @@ Limits (ADR 0013, specs/cloud-limits.md):
 - New error code `memory_full` (403), and `space` in `GET /v1/import`.
 - `MEMORYOS_RATE_LIMIT_RPS` no longer applies to the keys of people, who share `MEMORYOS_PERSON_RPS`.
 - `deploy/loadtest` builds again and has shape `d`, many people with 1,000 facts each.
+
+Faster checks:
+
+- `scripts/check.sh` is what CI and a person run. It builds every test program once and runs them three at
+  a time. Lint and test are separate CI jobs, and on `main` only `deploy.yml` builds the image.

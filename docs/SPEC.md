@@ -571,8 +571,8 @@ reranker off.
 - `integration-local` on `memoryos-embed` runs the real models, the embedder and the reranker. It is
   off by default. Recall's reranking step is tested with fake rerankers.
 - Tenant isolation must be tested with two tenants against real Postgres and real SQLite files.
-- Run gates: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-  `cargo test`, `cargo deny check`.
+- Run gates: `scripts/check.sh` (format, clippy and all tests, as CI runs them) and
+  `cargo deny check`.
 
 ## 12. Production gates
 

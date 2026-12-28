@@ -142,24 +142,32 @@ async fn the_keys_and_browsers_of_a_person_share_one_budget() {
     let setup = Setup::with(&[OPEN, ("MEMORYOS_PERSON_RPS", "5")]).await;
     let mut ada = Human::new(&setup, "Ada").await;
     let bea = Human::new(&setup, "Bea").await;
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    let calls = (0..12).map(|_| {
-        setup
-            .server
-            .call("GET", "/v1/scopes", Some(&ada.agent), None)
-    });
-    let replies = futures_util::future::join_all(calls).await;
-    let refused = replies
-        .iter()
-        .filter(|(status, _)| *status == StatusCode::TOO_MANY_REQUESTS);
-    assert!(refused.count() >= 5);
-    let (status, reply) = setup
-        .server
-        .call("GET", "/v1/scopes", Some(&ada.admin), None)
-        .await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{reply}");
-    let page = ada.ask(&setup, "GET", "/account", Value::Null).await;
-    assert_eq!(page.status, StatusCode::TOO_MANY_REQUESTS);
+    // The budget fills up again while the test runs, so a slow machine may need more than one burst.
+    // One call per burst is far below the limit: only the agent key's calls can use it up.
+    let (mut admin_refused, mut browser_refused) = (false, false);
+    for _ in 0..20 {
+        let calls = (0..60).map(|_| {
+            setup
+                .server
+                .call("GET", "/v1/scopes", Some(&ada.agent), None)
+        });
+        futures_util::future::join_all(calls).await;
+        if admin_refused {
+            let page = ada.ask(&setup, "GET", "/account", Value::Null).await;
+            browser_refused = page.status == StatusCode::TOO_MANY_REQUESTS;
+        } else {
+            let (status, _) = setup
+                .server
+                .call("GET", "/v1/scopes", Some(&ada.admin), None)
+                .await;
+            admin_refused = status == StatusCode::TOO_MANY_REQUESTS;
+        }
+        if browser_refused {
+            break;
+        }
+    }
+    assert!(admin_refused, "the review key has a budget of its own");
+    assert!(browser_refused, "the browser has a budget of its own");
     ok(&setup.server, "GET", "/v1/scopes", &bea.agent, None).await;
 }
 

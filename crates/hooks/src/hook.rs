@@ -1149,7 +1149,8 @@ mod tests {
         let (stdout, stderr) = guarded(|| prompt(&prompt_input("what is the plan here"), &env));
         assert_eq!(stdout, "");
         assert_eq!(stderr.lines().count(), 1);
-        assert!(started.elapsed() < Duration::from_secs(7), "bounded");
+        // One wait, not two in a row. The rest is room for a busy machine.
+        assert!(started.elapsed() < 2 * NETWORK_TIMEOUT, "bounded");
         drop(listener);
     }
 
@@ -1284,7 +1285,8 @@ mod tests {
         assert_eq!(stdout, "");
         assert_eq!(stderr.lines().count(), 1);
         assert!(!stderr.contains("mos_secret_value"));
-        assert!(started.elapsed() < Duration::from_secs(7), "bounded");
+        // One wait, not two in a row. The rest is room for a busy machine.
+        assert!(started.elapsed() < 2 * NETWORK_TIMEOUT, "bounded");
         drop(listener);
     }
 
