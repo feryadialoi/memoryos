@@ -621,3 +621,54 @@ async fn rest_commit_masks_secrets_before_storing() {
     let fact = mem.get_fact(clean.facts[0].id).await.expect("fact");
     assert_eq!(fact.statement, format!("Ada fixed commit {hash}"));
 }
+
+// spec: graph-links.R-010 graph-links.R-011 graph-links.R-013
+#[tokio::test(flavor = "multi_thread")]
+async fn the_graph_links_what_a_fact_only_mentions() {
+    let server = Server::start().await;
+    let root = server.root("links").await;
+    let mut facts = vec![];
+    for (text, subject) in [
+        ("GateOS has a login", "GateOS"),
+        ("MemoryOS copies the login of GateOS", "MemoryOS"),
+        ("MemoryOS is written in Rust", "MemoryOS"),
+    ] {
+        facts.push(statement(text, subject));
+    }
+    let body = json!({"scope": "agent:a", "source": "test", "content": "said", "facts": facts});
+    let (status, reply) = server
+        .call("POST", "/v1/commits", Some(&root), Some(body))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let get = async |path: String| server.call("GET", &path, Some(&root), None).await;
+    let (status, graph) = get("/v1/graph?scope=agent:a".into()).await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    assert_eq!(graph["facts"], 3);
+    assert_eq!(graph["total_nodes"], 2);
+    let link = &graph["links"][0];
+    assert_eq!(
+        (&link["mentions"], &link["forward"]),
+        (&json!(1), &json!(0))
+    );
+
+    let (source, target) = (uuid_at(link, "/source"), uuid_at(link, "/target"));
+    let (_, listed) = get(format!(
+        "/v1/facts?scope=agent:a&entity={source}&other={target}"
+    ))
+    .await;
+    assert_eq!(listed["facts"].as_array().expect("facts").len(), 1);
+    let named = "MemoryOS copies the login of GateOS";
+    assert_eq!(listed["facts"][0]["statement"], named);
+
+    let (_, walk) = get(format!("/v1/entities/{source}/neighbors?scopes=agent:a")).await;
+    assert_eq!(walk["mentions"].as_array().expect("mentions").len(), 1);
+
+    let (status, reply) = get(format!("/v1/facts?scope=agent:a&other={target}")).await;
+    assert_error(status, &reply, 400, "invalid_input");
+    let narrow = server.key("links", &["agent:b"], Trust::Agent, false).await;
+    let (status, reply) = server
+        .call("GET", "/v1/graph?scope=agent:a", Some(&narrow), None)
+        .await;
+    assert_error(status, &reply, 403, "forbidden");
+}

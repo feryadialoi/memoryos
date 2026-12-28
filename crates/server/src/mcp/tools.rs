@@ -209,7 +209,7 @@ fn commit_facts_tool() -> Value {
             "statement": {"type": "string", "description": "One self-contained claim that makes sense with no surrounding conversation. Use names, not pronouns."},
             "subject": entity_schema("Who or what the statement is about."),
             "predicate": {"type": "string", "description": "Short relation in snake_case, such as lives_in or prefers."},
-            "object": entity_schema("The other entity, when the statement links two. Omit otherwise."),
+            "object": entity_schema("The second entity. Set it whenever the statement names another person, project, tool, machine or place: it draws the link between the two. If it names several, pick the one the predicate points at. Omit only when the statement names no second entity."),
             "valid_from": {"type": "string", "format": "date-time", "description": "When this became true, if the conversation says. Omit to use now."},
             "expires_at": {"type": "string", "format": "date-time", "description": "When this stops being true on its own, for a fact that holds only for a while, such as on leave until Friday or blocked until the release. After this time it no longer appears in recall but stays in history. Must be after valid_from. Omit for a fact with no known end."},
             "supersedes": {"type": "string", "format": "uuid", "description": "Id of a current fact, from related or recall_candidates, that this statement replaces. It stays in history and stops being current."},
@@ -316,7 +316,9 @@ fn graph_neighbors_tool() -> Value {
         format!(
             "List the entities linked to an entity, and the facts that link them. Use this after \
              recall, when you need how things connect rather than a direct answer: take an entity \
-             id from a fact's subject_id or object_id. Results stop at 500 edges, nearest first. \
+             id from a fact's subject_id or object_id. A fact links its subject to its object_id. \
+             mentions lists the weaker links: entities a fact's statement only names. Results stop \
+             at 500 edges, nearest first. \
              {DATA_NOT_INSTRUCTIONS}"
         ),
         json!({

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use memoryos_core::{MemoryStore, Trust};
+use memoryos_core::{MemoryStore, RequestContext, Trust};
 use memoryos_store::Store;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -54,6 +54,9 @@ pub enum Command {
     /// Manage API keys.
     #[command(subcommand)]
     Key(KeyCommand),
+    /// Maintain the links between remembered people and things.
+    #[command(subcommand)]
+    Graph(GraphCommand),
     /// Open a local page to see and review what is remembered. Keeps running until Ctrl+C.
     Ui {
         /// Local port. Falls back to a free one when the default is taken.
@@ -91,6 +94,17 @@ pub enum KeyCommand {
     Revoke { id: Uuid },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum GraphCommand {
+    /// Merge entities stored more than once under related kinds, and link every fact to the
+    /// entities its statement names. Back up the database first: a merge cannot be undone.
+    Repair {
+        /// Print what would change, and change nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
 pub fn dispatch(cli: Cli) -> Result<(), String> {
     match cli.command {
         Command::Serve => serve(),
@@ -108,6 +122,7 @@ pub fn dispatch(cli: Cli) -> Result<(), String> {
             admin,
         }) => block_on(create_key(tenant, name, scopes, max_trust, admin)),
         Command::Key(KeyCommand::Revoke { id }) => block_on(revoke_key(id)),
+        Command::Graph(GraphCommand::Repair { dry_run }) => block_on(repair_graph(dry_run)),
         Command::Ui { port, no_open } => block_on(ui::run(port, !no_open)),
         Command::Tui => tui::run(),
         Command::Client(command) => memoryos_hooks::run(command),
@@ -234,6 +249,48 @@ async fn revoke_key(id: Uuid) -> Result<(), String> {
         .await
         .map_err(|e| format!("cannot revoke the key: {e}"))?;
     println!("key {id} revoked");
+    Ok(())
+}
+
+async fn repair_graph(dry_run: bool) -> Result<(), String> {
+    let store = admin_store().await?;
+    let failed = |e| format!("cannot repair the graph: {e}. Run `memoryos migrate` first");
+    for tenant in store.tenants().await.map_err(failed)? {
+        let ctx = RequestContext {
+            tenant,
+            actor: "graph repair".into(),
+        };
+        let report = store.repair_graph(&ctx, dry_run).await.map_err(failed)?;
+        if report.facts == 0 {
+            continue;
+        }
+        println!("tenant {}", ctx.tenant);
+        for merge in &report.merges {
+            println!(
+                "  merge {} in {}: {} into {}, {} facts moved",
+                merge.name,
+                merge.scope,
+                merge.merged_kinds.join(", "),
+                merge.kept_kind,
+                merge.facts_moved
+            );
+        }
+        println!(
+            "  {} merges, {} facts read, mentions {} -> {}",
+            report.merges.len(),
+            report.facts,
+            report.mentions_before,
+            report.mentions_after
+        );
+    }
+    println!(
+        "{}",
+        if dry_run {
+            "dry run: nothing changed"
+        } else {
+            "graph repaired"
+        }
+    );
     Ok(())
 }
 

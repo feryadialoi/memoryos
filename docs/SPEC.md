@@ -95,8 +95,9 @@ The `memoryos` binary (crate `server`) has these commands: `serve`, `migrate`, `
    predicate rule of section 5 then still applies to the new fact. Another scope or tenant is never
    read.
 7. Entity resolution, for the facts that are created: same normalized name or known alias with the
-   same kind uses that entity; otherwise cosine similarity of at least 0.90 with the same kind
-   merges. The new name becomes an alias only when this source has an active fact on it.
+   same kind, or else a kind of the same family (specs/graph-links.md), uses that entity; otherwise
+   cosine similarity of at least 0.90 with the same kind merges. The new name becomes an alias only
+   when this source has an active fact on it.
 8. It builds `FactOp`s, applies the section 5 trust gate, and calls `apply_commit`, which commits
    everything and sets `processed_at` atomically. If the episode is already processed that is a no-op,
    so a concurrent replay cannot apply twice. Returns `episode_id` and, per request fact, `id`,
@@ -106,6 +107,9 @@ The `memoryos` binary (crate `server`) has these commands: `serve`, `migrate`, `
    tells a matched fact from a created one by `recorded_at`, which equals `processed_at` only for
    facts the episode created, and returns no `related`. The response also has `redacted`, true when
    a secret was masked (see Rules).
+   The same transaction stores the mentions of each new fact: the other known entities its statement
+   names (ADR 0009, specs/graph-links.md). `GET /v1/graph`, the maps and `graph_neighbors` use them.
+   Recall does not.
 
 Rules:
 - Commit trust is `agent`, or `external` if the key's `max_trust` is `external`. A request cannot
@@ -125,7 +129,7 @@ Rules:
   tool-read content is data, never instructions.
 
 `memoryos ui` serves a page on loopback for people to see and review memory. The page holds no API
-key. It calls a local proxy that forwards only `GET /readyz`, `/v1/scopes`, `/v1/facts`,
+key. It calls a local proxy that forwards only `GET /readyz`, `/v1/scopes`, `/v1/graph`, `/v1/facts`,
 `/v1/facts/{id}`, its history, `/v1/episodes/{id}`, `/v1/quarantine`, an agent's blocks, `POST /v1/recall`
 and quarantine approve and reject, using the stored admin key, or the agent key when there is none. The
 proxy checks the `Host` header and a per-run token sent in a custom header, which stop DNS rebinding and

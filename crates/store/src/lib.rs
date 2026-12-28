@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use memoryos_core::{
-    Error, Fact, FactListState, FactView, RequestContext, Result, Scope, ScopeSummary, Trust,
+    Error, Fact, FactListState, FactView, FactsAbout, RequestContext, Result, Scope, ScopeSummary,
+    Trust,
 };
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
@@ -12,8 +13,10 @@ use uuid::Uuid;
 
 mod backend;
 mod facts;
+mod graph;
 mod insight_rules;
 mod insights;
+mod links;
 mod pages;
 mod reflect;
 mod rows;
@@ -169,12 +172,14 @@ impl PgStore {
     }
 
     /// Active facts of one scope, newest recorded first. `before` is the last id of the previous
-    /// page: ids are UUIDv7, so they sort by when the fact was recorded.
+    /// page: ids are UUIDv7, so they sort by when the fact was recorded. `about` keeps the facts
+    /// that connect to one entity, or link two.
     pub async fn list_facts(
         &self,
         ctx: &RequestContext,
         scope: &Scope,
         state: FactListState,
+        about: Option<FactsAbout>,
         limit: i64,
         before: Option<Uuid>,
     ) -> Result<Vec<FactView>> {
@@ -186,6 +191,13 @@ impl PgStore {
             }
             FactListState::All => "f.status = 'active'".to_owned(),
         };
+        let mentions = |n: u8| {
+            format!(
+                "EXISTS (SELECT 1 FROM fact_mentions m \
+                     WHERE m.fact_id = f.id AND m.entity_id = ${n})"
+            )
+        };
+        let (mentions_entity, mentions_other) = (mentions(4), mentions(5));
         let sql = format!(
             "SELECT {FACT_COLS}, s.name AS subject_name, s.kind AS subject_kind, \
                  o.name AS object_name, o.kind AS object_kind \
@@ -193,6 +205,10 @@ impl PgStore {
              JOIN entities s ON s.id = f.subject_id \
              LEFT JOIN entities o ON o.id = f.object_id \
              WHERE f.scope = $1 AND ($2::uuid IS NULL OR f.id < $2) AND {filter} \
+                 AND ($4::uuid IS NULL OR ($5::uuid IS NULL AND (f.subject_id = $4 \
+                         OR f.object_id = $4 OR {mentions_entity})) \
+                     OR (f.subject_id = $4 AND (f.object_id = $5 OR {mentions_other})) \
+                     OR (f.subject_id = $5 AND (f.object_id = $4 OR {mentions_entity}))) \
              ORDER BY f.id DESC LIMIT $3"
         );
         let mut tx = self.tenant_tx(ctx).await?;
@@ -200,6 +216,8 @@ impl PgStore {
             .bind(scope.to_string())
             .bind(before)
             .bind(limit)
+            .bind(about.map(|about| about.entity))
+            .bind(about.and_then(|about| about.other))
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;

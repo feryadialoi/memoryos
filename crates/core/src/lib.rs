@@ -2,12 +2,16 @@
 
 pub mod embedder;
 pub mod error;
+pub mod kinds;
+pub mod mentions;
 pub mod reranker;
 pub mod store;
 pub mod types;
 
 pub use embedder::Embedder;
 pub use error::{Error, Result};
+pub use kinds::kind_family;
+pub use mentions::{find_mentions, search_fragment, EntityNames};
 pub use reranker::Reranker;
 pub use store::MemoryStore;
 pub use types::*;

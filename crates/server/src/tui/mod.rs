@@ -121,6 +121,22 @@ pub async fn apply(app: &mut App, api: &Api, effect: Effect) -> Result<bool, Str
                 api.send(Method::POST, "recall", &[], Some(body)).await?;
             app.set_answers(question, answer.facts);
         }
+        Effect::OpenEntity(id) => {
+            let Some(scope) = app.scope() else {
+                return Ok(true);
+            };
+            let facts: Facts<FactView> = api
+                .get(
+                    "facts",
+                    &[
+                        ("scope", &scope),
+                        ("entity", &id.to_string()),
+                        ("limit", LIST_LIMIT),
+                    ],
+                )
+                .await?;
+            app.open_entity(facts.facts);
+        }
         Effect::Open(id) => {
             let fact: Fact = api.get(&format!("facts/{id}"), &[]).await?;
             let mut history: Facts<Fact> = api.get(&format!("facts/{id}/history"), &[]).await?;
@@ -201,14 +217,7 @@ async fn load_tab(app: &mut App, api: &Api) -> Result<(), String> {
             app.review = facts.facts;
         }
         Tab::Map => {
-            let limit = map::LIMIT.to_string();
-            let facts: Facts<FactView> = api
-                .get(
-                    "facts",
-                    &[("scope", &scope), ("state", "current"), ("limit", &limit)],
-                )
-                .await?;
-            let mut graph = Graph::new(facts.facts);
+            let mut graph = Graph::new(api.get("graph", &[("scope", &scope)]).await?);
             if let Some(node) = app.map.as_ref().and_then(Graph::selected) {
                 graph.keep_selection(node.id);
             }

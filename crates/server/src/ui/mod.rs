@@ -340,6 +340,7 @@ pub(crate) fn upstream_path(method: &Method, target: &str) -> Option<String> {
         ("GET", ["status"]) => Some("/readyz".to_owned()),
         ("GET", ["scopes"]) => Some("/v1/scopes".to_owned()),
         ("GET", ["facts"]) => Some("/v1/facts".to_owned()),
+        ("GET", ["graph"]) => Some("/v1/graph".to_owned()),
         ("GET", ["quarantine"]) => Some("/v1/quarantine".to_owned()),
         ("POST", ["recall"]) => Some("/v1/recall".to_owned()),
         ("GET", ["facts", fact]) if id(fact) => Some(format!("/v1/facts/{fact}")),
@@ -519,6 +520,7 @@ mod tests {
     fn the_page_reaches_its_reads_and_review_only() {
         assert!(allowed(Method::GET, "scopes"));
         assert!(allowed(Method::GET, "facts"));
+        assert!(allowed(Method::GET, "graph"));
         assert!(allowed(Method::GET, &format!("facts/{ID}/history")));
         assert!(allowed(Method::POST, "recall"));
         assert!(allowed(Method::POST, &format!("quarantine/{ID}/approve")));

@@ -103,3 +103,11 @@ After Wave 2, from T13:
   `edge_limit`. Core exports `normalize_name` and `source_requires_quarantine`.
 - Migration gains `entities.alias_keys`, `facts_subject_recent_idx` and `facts_object_recent_idx`.
 - Test Postgres runs on tmpfs, because each run was leaking an anonymous Docker volume.
+
+Graph links (ADR 0009, specs/graph-links.md):
+
+- `MemoryStore` is unchanged. `Store` gains `graph`, `neighbors_with_mentions`, `tenants` and
+  `repair_graph`, and `list_facts` takes `about`.
+- Migrations add `fact_mentions` and `entities.linked`. Additive, no backfill: `memoryos graph repair`
+  links the facts stored before it. Roll back by dropping both.
+- `GraphNeighborhood` gains `mentions`, left out when empty.

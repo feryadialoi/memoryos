@@ -258,6 +258,7 @@ mod tests {
             root,
             entities: vec![],
             edges,
+            mentions: vec![],
         }
     }
 

@@ -7,10 +7,10 @@ use std::time::Instant;
 use chrono::{DateTime, Utc};
 use memoryos_core::{
     Block, BlockVersion, Embedder, Entity, Episode, Error, Fact, FactFilter, FactListState,
-    FactView, GraphNeighborhood, Insight, InsightDetail, InsightFilter, InsightLevel,
-    InsightSourceRef, MemoryStore, NewInsight, Page, PageSummary, PageVersion, PendingPageVersion,
-    PurgeReport, ReflectBatch, Scope, ScopeSummary, ScoredFact, Trust, INSIGHT_STATEMENT_MAX,
-    REFLECT_BATCH_DEFAULT, REFLECT_BATCH_MAX,
+    FactView, FactsAbout, Graph, GraphNeighborhood, Insight, InsightDetail, InsightFilter,
+    InsightLevel, InsightSourceRef, MemoryStore, NewInsight, Page, PageSummary, PageVersion,
+    PendingPageVersion, PurgeReport, ReflectBatch, Scope, ScopeSummary, ScoredFact, Trust,
+    INSIGHT_STATEMENT_MAX, REFLECT_BATCH_DEFAULT, REFLECT_BATCH_MAX,
 };
 use memoryos_ingest::{
     redact, CommitRequest, CommitResponse, HostCommitter, PageWrite, PageWriter,
@@ -217,6 +217,7 @@ impl Services {
         caller: &Caller,
         scope: &Scope,
         state: Option<FactListState>,
+        about: Option<FactsAbout>,
         limit: Option<i64>,
         before: Option<Uuid>,
     ) -> ApiResult<Vec<FactView>> {
@@ -230,7 +231,7 @@ impl Services {
         let state = state.unwrap_or(FactListState::Current);
         Ok(self
             .store
-            .list_facts(&caller.ctx, scope, state, limit, before)
+            .list_facts(&caller.ctx, scope, state, about, limit, before)
             .await?)
     }
 
@@ -264,6 +265,11 @@ impl Services {
         Ok(entity)
     }
 
+    pub async fn graph(&self, caller: &Caller, scope: &Scope) -> ApiResult<Graph> {
+        caller.require_scope(scope)?;
+        Ok(self.store.graph(&caller.ctx, scope).await?)
+    }
+
     pub async fn neighbors(
         &self,
         caller: &Caller,
@@ -280,7 +286,7 @@ impl Services {
         };
         Ok(self
             .store
-            .neighbors(
+            .neighbors_with_mentions(
                 &caller.ctx,
                 scopes,
                 id,

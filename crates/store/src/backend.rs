@@ -1,10 +1,11 @@
 use async_trait::async_trait;
 use memoryos_core::{
     ApiKey, Block, BlockVersion, Entity, Episode, Fact, FactFilter, FactListState, FactOp,
-    FactView, GraphNeighborhood, Insight, InsightDetail, InsightFilter, InsightSourceRef,
-    MemoryStore, NewEntity, NewEpisode, NewInsight, NewPageVersion, Page, PageSectionHit,
-    PageSummary, PageVersion, PendingPageVersion, PurgeReport, ReflectBatch, RequestContext,
-    Result, Scope, ScopeSummary, ScoredFact, ScoredInsight, Trust,
+    FactView, FactsAbout, Graph, GraphNeighborhood, GraphRepair, Insight, InsightDetail,
+    InsightFilter, InsightSourceRef, MemoryStore, NewEntity, NewEpisode, NewInsight,
+    NewPageVersion, Page, PageSectionHit, PageSummary, PageVersion, PendingPageVersion,
+    PurgeReport, ReflectBatch, RequestContext, Result, Scope, ScopeSummary, ScoredFact,
+    ScoredInsight, Trust,
 };
 use uuid::Uuid;
 
@@ -79,10 +80,38 @@ impl Store {
         ctx: &RequestContext,
         scope: &Scope,
         state: FactListState,
+        about: Option<FactsAbout>,
         limit: i64,
         before: Option<Uuid>,
     ) -> Result<Vec<FactView>> {
-        dispatch!(self, list_facts(ctx, scope, state, limit, before))
+        dispatch!(self, list_facts(ctx, scope, state, about, limit, before))
+    }
+
+    pub async fn graph(&self, ctx: &RequestContext, scope: &Scope) -> Result<Graph> {
+        dispatch!(self, graph(ctx, scope))
+    }
+
+    pub async fn neighbors_with_mentions(
+        &self,
+        ctx: &RequestContext,
+        scopes: &[Scope],
+        root: Uuid,
+        depth: i32,
+        filter: &FactFilter,
+        edge_limit: i64,
+    ) -> Result<GraphNeighborhood> {
+        dispatch!(
+            self,
+            neighbors_with_mentions(ctx, scopes, root, depth, filter, edge_limit)
+        )
+    }
+
+    pub async fn tenants(&self) -> Result<Vec<String>> {
+        dispatch!(self, tenants())
+    }
+
+    pub async fn repair_graph(&self, ctx: &RequestContext, dry_run: bool) -> Result<GraphRepair> {
+        dispatch!(self, repair_graph(ctx, dry_run))
     }
 
     pub async fn list_quarantined_matching(

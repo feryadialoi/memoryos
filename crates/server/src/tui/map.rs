@@ -1,11 +1,10 @@
 //! The Map view: the people and things in the facts known now, joined by the facts that link them.
-//! It builds and lays out the graph the same way the web page's map does, then draws it on a braille
-//! canvas. Keys hop from node to node instead of a mouse clicking one.
+//! The server builds the graph, as for the web page's map. Here it is laid out and drawn on a
+//! braille canvas. Keys hop from node to node instead of a mouse clicking one.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
-use memoryos_core::FactView;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::symbols::Marker;
@@ -17,11 +16,6 @@ use uuid::Uuid;
 
 use super::app::{clean, fit, humanize, ACCENT, MUTED};
 
-/// How many facts the map loads, as on the web page.
-pub const LIMIT: usize = 300;
-/// Above this many nodes, a node with fewer than two links shows its name only when it is selected
-/// or next to the selected one, as on the web page.
-const ALL_LABELS_UP_TO: usize = 70;
 /// Columns kept free right of the rightmost node, so its name fits when the map is fitted.
 const LABEL_ROOM: f64 = 20.0;
 const NAME_WIDTH: usize = 24;
@@ -43,16 +37,19 @@ pub struct Node {
     pub kind: String,
     x: f64,
     y: f64,
+    /// How many other nodes it is linked to.
     pub degree: usize,
-    /// Indexes into [`Graph::facts`] of the facts about it or pointing at it.
-    pub facts: Vec<usize>,
+    /// How many facts are about it, point at it or mention it.
+    pub facts: i64,
 }
 
-/// A fact whose object is another node.
+/// All facts between two nodes.
 struct Edge {
-    fact: usize,
     from: usize,
     to: usize,
+    facts: i64,
+    /// What a fact states about the two. `None` when facts only mention one beside the other.
+    predicate: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,12 +60,24 @@ pub enum Direction {
     Down,
 }
 
+/// What is written on the canvas.
+struct Labels {
+    /// Nodes whose name shows.
+    named: HashSet<usize>,
+    /// The words of the selected node's links, each at a world point.
+    predicates: Vec<(f64, f64, String)>,
+}
+
+fn label(node: &Node) -> String {
+    format!(" {}", fit(&clean(&node.name), NAME_WIDTH))
+}
+
 pub struct Graph {
-    pub facts: Vec<FactView>,
     pub nodes: Vec<Node>,
     edges: Vec<Edge>,
     kinds: Vec<String>,
-    limited: bool,
+    /// Nodes the server left out because of its cap.
+    left_out: i64,
     selected: usize,
     /// 1 shows the whole map.
     zoom: f64,
@@ -79,46 +88,40 @@ pub struct Graph {
 }
 
 impl Graph {
-    pub fn new(facts: Vec<FactView>) -> Self {
-        let mut nodes: Vec<Node> = Vec::new();
-        let mut index: HashMap<Uuid, usize> = HashMap::new();
-        let mut touch = |nodes: &mut Vec<Node>, id: Uuid, name: &str, kind: &str| {
-            *index.entry(id).or_insert_with(|| {
-                nodes.push(Node {
-                    id,
-                    name: name.to_owned(),
-                    kind: kind.to_owned(),
-                    x: 0.0,
-                    y: 0.0,
-                    degree: 0,
-                    facts: Vec::new(),
-                });
-                nodes.len() - 1
+    pub fn new(graph: memoryos_core::Graph) -> Self {
+        let left_out = graph.total_nodes - graph.nodes.len() as i64;
+        let mut nodes: Vec<Node> = graph
+            .nodes
+            .into_iter()
+            .map(|node| Node {
+                id: node.id,
+                name: node.name,
+                kind: node.kind,
+                x: 0.0,
+                y: 0.0,
+                degree: 0,
+                facts: node.facts,
             })
-        };
+            .collect();
+        let index: HashMap<Uuid, usize> = nodes
+            .iter()
+            .enumerate()
+            .map(|(at, node)| (node.id, at))
+            .collect();
         let mut edges = Vec::new();
-        for (at, view) in facts.iter().enumerate() {
-            let from = touch(
-                &mut nodes,
-                view.fact.subject_id,
-                &view.subject_name,
-                &view.subject_kind,
-            );
-            nodes[from].facts.push(at);
-            if let Some(object) = view.fact.object_id {
-                let to = touch(
-                    &mut nodes,
-                    object,
-                    view.object_name.as_deref().unwrap_or("unnamed"),
-                    view.object_kind.as_deref().unwrap_or("thing"),
-                );
-                if to != from {
-                    nodes[to].facts.push(at);
-                }
-                nodes[from].degree += 1;
-                nodes[to].degree += 1;
-                edges.push(Edge { fact: at, from, to });
-            }
+        for link in graph.links {
+            let (Some(&from), Some(&to)) = (index.get(&link.source), index.get(&link.target))
+            else {
+                continue;
+            };
+            nodes[from].degree += 1;
+            nodes[to].degree += 1;
+            edges.push(Edge {
+                from,
+                to,
+                facts: link.forward + link.backward + link.mentions,
+                predicate: link.predicate,
+            });
         }
         layout(&mut nodes, &edges);
         let mut kinds: Vec<String> = Vec::new();
@@ -134,11 +137,10 @@ impl Graph {
             .max_by_key(|(at, node)| (node.degree, std::cmp::Reverse(*at)))
             .map_or(0, |(at, _)| at);
         Self {
-            limited: facts.len() >= LIMIT,
-            facts,
             nodes,
             edges,
             kinds,
+            left_out,
             selected,
             zoom: 1.0,
             center: None,
@@ -278,6 +280,63 @@ impl Graph {
         KIND_COLORS[at.unwrap_or(0) % KIND_COLORS.len()]
     }
 
+    /// Which names fit on a canvas of `width` by `height` cells without covering a node or another
+    /// name. The selected node's always shows, then its neighbors and the best linked nodes go first.
+    /// Zooming in makes room for the rest.
+    fn labels(&self, near: &HashSet<usize>, width: u16, height: u16) -> Labels {
+        let (x_bounds, y_bounds) = self.bounds(width, height);
+        let cell = |x: f64, y: f64| {
+            let across = (x - x_bounds[0]) / (x_bounds[1] - x_bounds[0]);
+            let down = (y_bounds[1] - y) / (y_bounds[1] - y_bounds[0]);
+            (
+                (across * f64::from(width.saturating_sub(1))) as i64,
+                (down * f64::from(height.saturating_sub(1))) as i64,
+            )
+        };
+        let mut taken: HashSet<(i64, i64)> =
+            self.nodes.iter().map(|node| cell(node.x, node.y)).collect();
+        let mut place = |(column, row): (i64, i64), text: &str, always: bool| {
+            // One more cell, so two names never touch.
+            let length = Span::raw(text).width() as i64;
+            let cells = (0..=length).map(|at| (column + at, row));
+            let fits = column + length <= i64::from(width);
+            let free = always || (fits && cells.clone().all(|cell| !taken.contains(&cell)));
+            if free {
+                taken.extend(cells);
+            }
+            free
+        };
+        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
+        order.sort_by_key(|at| {
+            let rank = (
+                *at == self.selected,
+                near.contains(at),
+                self.nodes[*at].degree,
+            );
+            std::cmp::Reverse(rank)
+        });
+        let named = order
+            .into_iter()
+            .filter(|at| {
+                let node = &self.nodes[*at];
+                let (column, row) = cell(node.x, node.y);
+                place((column + 1, row), &label(node), *at == self.selected)
+            })
+            .collect();
+        let predicates = self
+            .edges
+            .iter()
+            .filter(|edge| edge.from == self.selected || edge.to == self.selected)
+            .filter_map(|edge| {
+                let text = fit(&humanize(edge.predicate.as_deref()?), 18);
+                let (from, to) = (&self.nodes[edge.from], &self.nodes[edge.to]);
+                let (x, y) = ((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+                place(cell(x, y), &text, false).then_some((x, y, text))
+            })
+            .collect();
+        Labels { named, predicates }
+    }
+
     /// The map, with the selected node's card beside it when `side` is true.
     pub fn draw(&self, frame: &mut Frame, area: Rect, scope: Line<'static>, side: bool) {
         let block = Block::default()
@@ -312,6 +371,7 @@ impl Graph {
         self.canvas.set((inner.width, inner.height));
         let (x_bounds, y_bounds) = self.bounds(inner.width, inner.height);
         let near = self.near();
+        let labels = self.labels(&near, inner.width, inner.height);
         let canvas = Canvas::default()
             .block(block)
             .marker(Marker::Braille)
@@ -326,27 +386,24 @@ impl Graph {
                     y2: self.nodes[edge.to].y,
                     color,
                 };
-                for edge in self.edges.iter().filter(|edge| !lit(edge)) {
-                    ctx.draw(&stroke(edge, EDGE));
+                // Mentions link most nodes, and all of them at once would fill every cell. They show
+                // for the selected node only.
+                for edge in &self.edges {
+                    if !lit(edge) && edge.predicate.is_some() {
+                        ctx.draw(&stroke(edge, EDGE));
+                    }
                 }
                 ctx.layer();
                 for edge in self.edges.iter().filter(|edge| lit(edge)) {
                     ctx.draw(&stroke(edge, ACCENT));
                 }
-                // Labels print in order and a later one overwrites an earlier one, so the links'
-                // names go first, then the far nodes, the near ones, and the selected node last.
-                for edge in self.edges.iter().filter(|edge| lit(edge)) {
-                    let (from, to) = (&self.nodes[edge.from], &self.nodes[edge.to]);
-                    let predicate = humanize(&self.facts[edge.fact].fact.predicate);
-                    ctx.print(
-                        (from.x + to.x) / 2.0,
-                        (from.y + to.y) / 2.0,
-                        Span::styled(fit(&predicate, 18), Style::new().fg(MUTED).italic()),
-                    );
+                for (x, y, predicate) in &labels.predicates {
+                    let style = Style::new().fg(MUTED).italic();
+                    ctx.print(*x, *y, Span::styled(predicate.clone(), style));
                 }
+                // The selected node last, so its name stays whole.
                 let mut order: Vec<usize> = (0..self.nodes.len()).collect();
-                order.sort_by_key(|at| (*at == self.selected, near.contains(at)));
-                let all_labels = self.nodes.len() <= ALL_LABELS_UP_TO;
+                order.sort_by_key(|at| *at == self.selected);
                 for at in order {
                     let node = &self.nodes[at];
                     let (dot, name_style) = if at == self.selected {
@@ -366,11 +423,8 @@ impl Graph {
                         )
                     };
                     let mut spans = vec![dot];
-                    if all_labels || node.degree >= 2 || near.contains(&at) {
-                        spans.push(Span::styled(
-                            format!(" {}", fit(&clean(&node.name), NAME_WIDTH)),
-                            name_style,
-                        ));
+                    if labels.named.contains(&at) {
+                        spans.push(Span::styled(label(node), name_style));
                     }
                     ctx.print(node.x, node.y, Line::from(spans));
                 }
@@ -390,9 +444,9 @@ impl Graph {
                 Style::new().fg(MUTED),
             ));
         }
-        if self.limited {
+        if self.left_out > 0 {
             spans.push(Span::styled(
-                format!("newest {LIMIT} facts "),
+                format!("{} least linked not shown ", self.left_out),
                 Style::new().fg(MUTED),
             ));
         }
@@ -413,18 +467,38 @@ impl Graph {
             Line::from(clean(&node.name)).fg(ACCENT).bold(),
             Line::default(),
             field("Kind", humanize(&node.kind)),
+            field("Facts", node.facts.to_string()),
             field("Links", node.degree.to_string()),
-            field("Facts", node.facts.len().to_string()),
             Line::default(),
+            Line::from("Enter lists the facts").fg(MUTED),
         ];
-        for at in &node.facts {
-            lines.push(Line::from(format!(
-                "• {}",
-                clean(&self.facts[*at].fact.statement)
-            )));
+        let mut linked: Vec<(&Edge, &Node)> = self
+            .edges
+            .iter()
+            .filter_map(|edge| {
+                let other = if edge.from == self.selected {
+                    edge.to
+                } else if edge.to == self.selected {
+                    edge.from
+                } else {
+                    return None;
+                };
+                Some((edge, &self.nodes[other]))
+            })
+            .collect();
+        linked.sort_by_key(|(edge, _)| std::cmp::Reverse(edge.facts));
+        if !linked.is_empty() {
+            lines.push(Line::default());
+            lines.push(Line::from("Linked to").bold());
         }
-        lines.push(Line::default());
-        lines.push(Line::from("Enter lists them to open one").fg(MUTED));
+        for (edge, other) in linked {
+            let facts = if edge.facts == 1 { "fact" } else { "facts" };
+            lines.push(Line::from(vec![
+                Span::styled("● ", Style::new().fg(self.color(other))),
+                Span::raw(clean(&other.name)),
+                Span::styled(format!("  {} {facts}", edge.facts), Style::new().fg(MUTED)),
+            ]));
+        }
         frame.render_widget(
             Paragraph::new(lines).wrap(Wrap { trim: false }).block(
                 Block::default()
@@ -468,7 +542,9 @@ fn layout(nodes: &mut [Node], edges: &[Edge]) {
             let dx = nodes[edge.to].x - nodes[edge.from].x;
             let dy = nodes[edge.to].y - nodes[edge.from].y;
             let distance = dx.hypot(dy).max(1.0);
-            let pull = (distance - 170.0) * 0.03;
+            // Weaker between busy nodes, so a well linked map does not collapse into a ball.
+            let busy = nodes[edge.from].degree.min(nodes[edge.to].degree).max(1);
+            let pull = (distance - 170.0) * 0.06 / (busy as f64).sqrt().max(2.0);
             vx[edge.from] += dx / distance * pull;
             vy[edge.from] += dy / distance * pull;
             vx[edge.to] -= dx / distance * pull;
@@ -488,62 +564,54 @@ fn layout(nodes: &mut [Node], edges: &[Edge]) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use chrono::{DateTime, Utc};
-    use memoryos_core::{Fact, FactStatus, Scope, Trust};
+    use chrono::DateTime;
+    use memoryos_core::{GraphLink, GraphNode};
 
-    /// `subject` `predicate` `object`, with ids that stay the same for the same name.
-    fn link(subject: &str, predicate: &str, object: Option<&str>) -> FactView {
-        let id = |name: &str| {
-            Uuid::from_u128(name.bytes().fold(1u128, |hash, byte| {
-                hash.wrapping_mul(31).wrapping_add(u128::from(byte))
-            }))
+    /// Ada lives in Bandung and works on MemoryOS, whose facts mention the VPS twice.
+    pub(in crate::tui) fn sample() -> memoryos_core::Graph {
+        let node = |id: u128, name: &str, kind: &str, facts| GraphNode {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            kind: kind.into(),
+            facts,
+            first_at: DateTime::UNIX_EPOCH,
         };
-        let at = DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z")
-            .expect("date")
-            .with_timezone(&Utc);
-        FactView {
-            fact: Fact {
-                id: Uuid::now_v7(),
-                scope: "agent:coding-agent".parse::<Scope>().expect("scope"),
-                subject_id: id(subject),
-                predicate: predicate.into(),
-                object_id: object.map(id),
-                statement: format!("{subject} {predicate} {}", object.unwrap_or("something")),
-                trust: Trust::Agent,
-                status: FactStatus::Active,
-                valid_from: at,
-                valid_to: None,
-                expires_at: None,
-                recorded_at: at,
-                invalidated_at: None,
-                superseded_by: None,
-                pending_supersede_of: None,
-                source_episode_ids: vec![],
-            },
-            subject_name: subject.into(),
-            subject_kind: "person".into(),
-            object_name: object.map(Into::into),
-            object_kind: object.map(|_| "place".into()),
+        let link = |source: u128, target: u128, predicate: Option<&str>, facts| GraphLink {
+            source: Uuid::from_u128(source),
+            target: Uuid::from_u128(target),
+            forward: if predicate.is_some() { facts } else { 0 },
+            backward: 0,
+            mentions: if predicate.is_some() { 0 } else { facts },
+            predicate: predicate.map(Into::into),
+            first_at: DateTime::UNIX_EPOCH,
+        };
+        memoryos_core::Graph {
+            nodes: vec![
+                node(1, "Ada", "person", 3),
+                node(2, "Bandung", "place", 1),
+                node(3, "MemoryOS", "place", 3),
+                node(4, "VPS", "place", 2),
+            ],
+            links: vec![
+                link(1, 2, Some("lives_in"), 1),
+                link(1, 3, Some("works_on"), 1),
+                link(3, 4, None, 2),
+            ],
+            facts: 5,
+            total_nodes: 4,
+            total_links: 3,
         }
     }
 
-    pub(in crate::tui) fn sample() -> Vec<FactView> {
-        vec![
-            link("Ada", "lives_in", Some("Bandung")),
-            link("Ada", "works_on", Some("MemoryOS")),
-            link("Ada", "likes", None),
-            link("MemoryOS", "runs_on", Some("VPS")),
-        ]
-    }
-
+    // spec: graph-links.R-012
     #[test]
-    fn people_and_things_become_nodes_and_linking_facts_become_edges() {
+    fn the_servers_nodes_and_links_become_the_map() {
         let graph = Graph::new(sample());
         let names: Vec<&str> = graph.nodes.iter().map(|node| node.name.as_str()).collect();
         assert_eq!(names, ["Ada", "Bandung", "MemoryOS", "VPS"]);
-        assert_eq!(graph.edges.len(), 3);
-        // A fact with no object stays with its subject and draws no line.
-        assert_eq!(graph.nodes[0].facts.len(), 3);
+        let degrees: Vec<usize> = graph.nodes.iter().map(|node| node.degree).collect();
+        assert_eq!(degrees, [2, 1, 2, 1]);
+        assert_eq!(graph.edges[2].facts, 2);
         assert_eq!(graph.kinds, ["person", "place"]);
         // The map opens on the most linked node.
         assert_eq!(graph.selected().map(|node| node.name.as_str()), Some("Ada"));
@@ -583,6 +651,20 @@ pub(super) mod tests {
         let mut again = Graph::new(sample());
         again.keep_selection(id);
         assert_eq!(again.selected().map(|n| n.name.as_str()), Some("VPS"));
+    }
+
+    #[test]
+    fn a_name_that_would_cover_another_one_is_left_out() {
+        let mut graph = Graph::new(sample());
+        // Bandung sits right of Ada in the same row. The others are far away.
+        let places = [(0.0, 0.0), (6.0, 0.0), (0.0, 400.0), (400.0, 400.0)];
+        for (node, (x, y)) in graph.nodes.iter_mut().zip(places) {
+            node.x = x;
+            node.y = y;
+        }
+        graph.selected = 1;
+        let labels = graph.labels(&graph.near(), 100, 40);
+        assert_eq!(labels.named, HashSet::from([1, 2, 3]));
     }
 
     #[test]

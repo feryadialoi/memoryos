@@ -194,6 +194,14 @@ paths:
             `current` is what recall can return now. `past` is closed, retracted or starting later.
             Quarantined and rejected facts are never listed here
           schema: { type: string, enum: [current, past, all], default: current }
+        - name: entity
+          in: query
+          description: Only facts about, pointing at or mentioning this entity
+          schema: { type: string, format: uuid }
+        - name: other
+          in: query
+          description: With `entity`, only the facts that link the two
+          schema: { type: string, format: uuid }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
@@ -211,6 +219,22 @@ paths:
                 required: [facts]
                 properties:
                   facts: { type: array, items: { $ref: "#/components/schemas/FactView" } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/graph:
+    get:
+      summary: How the current facts of one scope link people and things, for drawing
+      parameters:
+        - name: scope
+          in: query
+          required: true
+          description: An exact scope the key allows
+          schema: { type: string }
+      responses:
+        "200":
+          description: At most 500 nodes, best linked first, and 2,000 links, most facts first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Graph" }
         default: { $ref: "#/components/responses/Error" }
   /v1/facts/{id}:
     get:
@@ -990,6 +1014,46 @@ components:
         root: { type: string, format: uuid }
         entities: { type: array, items: { $ref: "#/components/schemas/Entity" } }
         edges: { type: array, items: { $ref: "#/components/schemas/Fact" } }
+        mentions:
+          type: array
+          description: Entities the statements of `edges` name besides subject and object. Absent when there are none
+          items:
+            type: object
+            required: [fact_id, entity_id]
+            properties:
+              fact_id: { type: string, format: uuid }
+              entity_id: { type: string, format: uuid }
+    Graph:
+      type: object
+      required: [nodes, links, facts, total_nodes, total_links]
+      properties:
+        nodes:
+          type: array
+          items:
+            type: object
+            required: [id, name, kind, facts, first_at]
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              kind: { type: string }
+              facts: { type: integer, description: "Current facts about, pointing at or mentioning it" }
+              first_at: { type: string, format: date-time }
+        links:
+          type: array
+          items:
+            type: object
+            required: [source, target, forward, backward, mentions, first_at]
+            properties:
+              source: { type: string, format: uuid, description: "The smaller id. Says nothing about direction" }
+              target: { type: string, format: uuid }
+              forward: { type: integer, description: "Facts with `source` as subject and `target` as object" }
+              backward: { type: integer, description: "Facts the other way" }
+              mentions: { type: integer, description: "Facts about one of the two that name the other" }
+              predicate: { type: [string, "null"], description: "Of one fact that states the link" }
+              first_at: { type: string, format: date-time }
+        facts: { type: integer }
+        total_nodes: { type: integer, description: "Before the cap" }
+        total_links: { type: integer, description: "Before the cap" }
     Block:
       type: object
       required: [id, agent_id, label, content, max_chars, version, updated_at]

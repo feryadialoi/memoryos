@@ -496,6 +496,7 @@ pub(super) fn highest_trust(trusts: Vec<String>) -> Result<Option<Trust>> {
 pub(super) async fn purge_episode(
     conn: &mut SqliteConnection,
     ctx: &RequestContext,
+    scope: &Scope,
     id: Uuid,
 ) -> Result<PurgeOutcome> {
     let linked: Vec<String> = sqlx::query_scalar(
@@ -643,7 +644,10 @@ pub(super) async fn purge_episode(
         .map_err(db)?;
     }
 
-    remove_aliases_only_from(conn, ctx, id).await?;
+    let mut renamed = remove_aliases_only_from(conn, ctx, id).await?;
+    renamed.extend(&touched_entities);
+    // Read before the deletes below cascade: these facts may name another entity afterwards.
+    let unlinked = super::links::facts_mentioning(conn, ctx, renamed).await?;
 
     let doomed = json_array(&uuid_strings(doomed_ids))?;
     sqlx::query(
@@ -672,6 +676,7 @@ pub(super) async fn purge_episode(
         .map_err(db)?
         .rows_affected();
     let entities_deleted = delete_orphan_entities(conn, ctx, touched_entities).await?;
+    super::links::relink(conn, ctx, scope, unlinked).await?;
 
     Ok(PurgeOutcome {
         report: PurgeReport {
@@ -738,7 +743,7 @@ pub(super) async fn remove_aliases_only_from(
     conn: &mut SqliteConnection,
     ctx: &RequestContext,
     episode_id: Uuid,
-) -> Result<()> {
+) -> Result<Vec<Uuid>> {
     let earned = sqlx::query(
         "SELECT entity_id, alias_key, alias FROM entity_alias_sources \
          WHERE tenant = ?1 AND episode_id = ?2",
@@ -801,7 +806,7 @@ pub(super) async fn remove_aliases_only_from(
             .map_err(db)?;
         }
     }
-    Ok(())
+    earned.iter().map(|row| uuid(row, "entity_id")).collect()
 }
 
 struct ClosedFact {
@@ -1080,13 +1085,13 @@ pub(super) fn purge_detail(report: &PurgeReport) -> Value {
     })
 }
 
-fn uuid(row: &SqliteRow, column: &str) -> Result<Uuid> {
+pub(super) fn uuid(row: &SqliteRow, column: &str) -> Result<Uuid> {
     let value: String = row.try_get(column).map_err(db)?;
     Uuid::parse_str(&value)
         .map_err(|_| Error::Storage(format!("column {column} holds an invalid UUID")))
 }
 
-fn optional_uuid(row: &SqliteRow, column: &str) -> Result<Option<Uuid>> {
+pub(super) fn optional_uuid(row: &SqliteRow, column: &str) -> Result<Option<Uuid>> {
     let value: Option<String> = row.try_get(column).map_err(db)?;
     value
         .map(|value| {
@@ -1120,7 +1125,10 @@ fn trust(row: &SqliteRow, column: &str) -> Result<Trust> {
         .map_err(|_| Error::Storage("stored trust is invalid".into()))
 }
 
-fn decode_json<T: serde::de::DeserializeOwned>(row: &SqliteRow, column: &str) -> Result<T> {
+pub(super) fn decode_json<T: serde::de::DeserializeOwned>(
+    row: &SqliteRow,
+    column: &str,
+) -> Result<T> {
     let value: String = row.try_get(column).map_err(db)?;
     serde_json::from_str(&value)
         .map_err(|e| Error::Storage(format!("column {column} holds invalid JSON: {e}")))

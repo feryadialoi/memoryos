@@ -336,6 +336,86 @@ pub struct GraphNeighborhood {
     pub root: Uuid,
     pub entities: Vec<Entity>,
     pub edges: Vec<Fact>,
+    /// For a walk that follows mentions: the other entities the statements of `edges` name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<Mention>,
+}
+
+/// A fact whose statement names an entity that is neither its subject nor its object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Mention {
+    pub fact_id: Uuid,
+    pub entity_id: Uuid,
+}
+
+/// Most nodes a [`Graph`] holds, those with the most links first.
+pub const GRAPH_NODES_MAX: usize = 500;
+/// Most links a [`Graph`] holds, those with the most facts first.
+pub const GRAPH_LINKS_MAX: usize = 2000;
+
+/// What the current facts of one scope connect, for drawing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Graph {
+    pub nodes: Vec<GraphNode>,
+    pub links: Vec<GraphLink>,
+    /// Current facts of the scope, all of them counted.
+    pub facts: i64,
+    /// Nodes and links before the caps.
+    pub total_nodes: i64,
+    pub total_links: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphNode {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: String,
+    /// Current facts about, pointing at or mentioning it.
+    pub facts: i64,
+    /// When the earliest of those facts became true.
+    pub first_at: DateTime<Utc>,
+}
+
+/// Every current fact between two entities. `source` is the smaller id and says nothing about
+/// direction: `forward` counts facts from `source` to `target`, and `backward` the other way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphLink {
+    pub source: Uuid,
+    pub target: Uuid,
+    pub forward: i64,
+    pub backward: i64,
+    /// Facts about one of the two whose statement names the other.
+    pub mentions: i64,
+    /// The predicate of one fact that states the link, when any does.
+    pub predicate: Option<String>,
+    pub first_at: DateTime<Utc>,
+}
+
+/// Restricts a fact listing to `entity`, and with `other` to the facts that link the two.
+#[derive(Debug, Clone, Copy)]
+pub struct FactsAbout {
+    pub entity: Uuid,
+    pub other: Option<Uuid>,
+}
+
+/// What `memoryos graph repair` did to one tenant, or would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphRepair {
+    pub merges: Vec<GraphMerge>,
+    pub facts: i64,
+    pub mentions_before: i64,
+    pub mentions_after: i64,
+}
+
+/// Entities with one name that became one entity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GraphMerge {
+    pub scope: Scope,
+    pub name: String,
+    pub kept_kind: String,
+    pub merged_kinds: Vec<String>,
+    /// Facts moved to the kept entity.
+    pub facts_moved: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -4847,3 +4847,26 @@ async fn insight_text_function_returns_nothing_for_another_or_unset_tenant() -> 
     }
     Ok(())
 }
+
+// ---- Graph links (shared with the SQLite suite) ----------------------------------------------
+
+#[macro_use]
+#[path = "support/graph_links.rs"]
+mod graph_link_suite;
+
+async fn graph_db() -> Res<(memoryos_store::Store, Db)> {
+    let db = db().await;
+    let store = PgStore::connect(&db.url, 4).await?;
+    Ok((memoryos_store::Store::Postgres(store), db))
+}
+
+graph_link_tests!(graph_db();
+    a_named_entity_is_linked_by_the_commit,
+    a_later_entity_or_alias_links_older_facts,
+    mentions_stay_in_their_tenant_and_scope,
+    a_purge_removes_mentions_and_links_facts_again,
+    repair_merges_duplicates_once_and_a_dry_run_changes_nothing,
+    the_graph_counts_every_current_fact_and_no_other,
+    the_facts_behind_a_link_can_be_listed,
+    only_the_walk_that_asks_follows_mentions,
+);

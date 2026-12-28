@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use memoryos_core::{
     normalize_name, ApiKey, Block, BlockVersion, Entity, Episode, Error, Fact, FactFilter, FactOp,
     FactStatus, GraphNeighborhood, Insight, InsightDetail, InsightFilter, InsightSourceRef,
-    MemoryStore, NewEntity, NewEpisode, NewInsight, NewPageVersion, Page, PageSectionHit,
+    MemoryStore, Mention, NewEntity, NewEpisode, NewInsight, NewPageVersion, Page, PageSectionHit,
     PageSummary, PageVersion, PendingPageVersion, PurgeReport, RequestContext, Result, Scope,
     ScoredFact, ScoredInsight, Trust,
 };
@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::rows::{self, API_KEY_COLS, BLOCK_COLS, ENTITY_COLS, EPISODE_COLS, FACT_COLS};
 use super::{
-    db, embedding, facts, insights, json_array, pages, storable, uuid_strings, SqliteStore,
+    db, embedding, facts, insights, json_array, links, pages, storable, uuid_strings, SqliteStore,
 };
 
 const MAX_GRAPH_EDGES: i64 = 5000;
@@ -88,6 +88,154 @@ async fn read_quarantined(
         )));
     }
     Ok(state)
+}
+
+impl SqliteStore {
+    /// [`MemoryStore::neighbors`] that also walks from an entity to the facts mentioning it, and
+    /// from a fact to the entities it mentions, and returns those mentions.
+    pub async fn neighbors_with_mentions(
+        &self,
+        ctx: &RequestContext,
+        scopes: &[Scope],
+        root: Uuid,
+        depth: i32,
+        filter: &FactFilter,
+        edge_limit: i64,
+    ) -> Result<GraphNeighborhood> {
+        self.walk(ctx, scopes, root, depth, filter, edge_limit, true)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn walk(
+        &self,
+        ctx: &RequestContext,
+        scopes: &[Scope],
+        root: Uuid,
+        depth: i32,
+        filter: &FactFilter,
+        edge_limit: i64,
+        follow_mentions: bool,
+    ) -> Result<GraphNeighborhood> {
+        if !(1..=5).contains(&depth) {
+            return Err(Error::InvalidInput(format!(
+                "depth must be in 1..=5, got {depth}"
+            )));
+        }
+        if edge_limit < 1 {
+            return Err(Error::InvalidInput(format!(
+                "edge_limit must be positive, got {edge_limit}"
+            )));
+        }
+        let edge_limit = edge_limit.min(MAX_GRAPH_EDGES);
+        let scope_texts = json_array(&crate::validate::scope_strings(scopes))?;
+        let now = Utc::now();
+        let as_of = rows::timestamp(filter.as_of.unwrap_or(now));
+        let known_at = rows::timestamp(filter.known_at.unwrap_or(now));
+        let mut tx = self.tenant_tx(ctx).await?;
+        let root_row = sqlx::query(
+            "SELECT id FROM entities WHERE tenant = ?1 AND id = ?2 \
+             AND scope IN (SELECT value FROM json_each(?3))",
+        )
+        .bind(&ctx.tenant)
+        .bind(root.to_string())
+        .bind(&scope_texts)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+        if root_row.is_none() {
+            return Err(Error::NotFound(format!("entity {root}")));
+        }
+
+        let visibility = rows::visible(4, 5);
+        let by_mention = if follow_mentions {
+            "OR EXISTS (SELECT 1 FROM fact_mentions m WHERE m.tenant = f.tenant \
+                 AND m.fact_id = f.id AND m.entity_id = frontier.value)"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "WITH hits AS MATERIALIZED (\
+                 SELECT DISTINCT f.id FROM facts f JOIN json_each(?2) frontier \
+                   ON f.subject_id = frontier.value OR f.object_id = frontier.value {by_mention} \
+                 WHERE f.tenant = ?1 AND f.scope IN (SELECT value FROM json_each(?3)) \
+                   AND f.id NOT IN (SELECT value FROM json_each(?7)) AND {visibility} \
+                 ORDER BY f.id DESC LIMIT ?6)\
+             SELECT {FACT_COLS} FROM hits JOIN facts f ON f.tenant = ?1 AND f.id = hits.id \
+             ORDER BY f.id DESC"
+        );
+        let mut seen = BTreeSet::from([root]);
+        let mut seen_edges: Vec<Uuid> = Vec::new();
+        let mut edges = Vec::new();
+        let mut mentions: Vec<Mention> = Vec::new();
+        let mut frontier = vec![root];
+        for _ in 0..depth {
+            if frontier.is_empty() {
+                break;
+            }
+            let remaining = edge_limit - edges.len() as i64;
+            if remaining <= 0 {
+                tracing::debug!(%root, depth, edge_limit, "graph walk stopped at the edge limit");
+                break;
+            }
+            let found = sqlx::query(AssertSqlSafe(sql.as_str()))
+                .bind(&ctx.tenant)
+                .bind(json_array(&uuid_strings(frontier))?)
+                .bind(&scope_texts)
+                .bind(as_of)
+                .bind(known_at)
+                .bind(remaining)
+                .bind(json_array(&uuid_strings(seen_edges.clone()))?)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(db)?;
+            let mut next = Vec::new();
+            for row in &found {
+                let fact = rows::fact(row)?;
+                seen_edges.push(fact.id);
+                for entity in std::iter::once(fact.subject_id).chain(fact.object_id) {
+                    if seen.insert(entity) {
+                        next.push(entity);
+                    }
+                }
+                edges.push(fact);
+            }
+            if follow_mentions {
+                let found = edges[edges.len() - found.len()..]
+                    .iter()
+                    .map(|fact: &Fact| fact.id);
+                let named = links::mentions_in(&mut tx, ctx, found).await?;
+                next.extend(
+                    named
+                        .iter()
+                        .map(|m| m.entity_id)
+                        .filter(|id| seen.insert(*id)),
+                );
+                mentions.extend(named);
+            }
+            frontier = next;
+        }
+
+        let ids = json_array(&uuid_strings(seen))?;
+        let sql = format!(
+            "SELECT {ENTITY_COLS} FROM entities e WHERE e.tenant = ?1 \
+             AND e.id IN (SELECT value FROM json_each(?2)) ORDER BY e.id"
+        );
+        let found = sqlx::query(AssertSqlSafe(sql))
+            .bind(&ctx.tenant)
+            .bind(ids)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(db)?;
+        let entities = found.iter().map(rows::entity).collect::<Result<_>>()?;
+        tx.commit().await.map_err(db)?;
+        Ok(GraphNeighborhood {
+            root,
+            entities,
+            edges,
+            mentions,
+        })
+    }
 }
 
 #[async_trait]
@@ -194,14 +342,18 @@ impl MemoryStore for SqliteStore {
     async fn purge_episode(&self, ctx: &RequestContext, id: Uuid) -> Result<PurgeReport> {
         let mut tx = self.write_tx(ctx).await?;
         let now = Utc::now();
-        sqlx::query("SELECT id FROM episodes WHERE tenant = ?1 AND id = ?2")
-            .bind(&ctx.tenant)
-            .bind(id.to_string())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(db)?
-            .ok_or_else(|| Error::NotFound(format!("episode {id}")))?;
-        let outcome = facts::purge_episode(&mut tx, ctx, id).await?;
+        let scope: Scope = sqlx::query_scalar::<_, String>(
+            "SELECT scope FROM episodes WHERE tenant = ?1 AND id = ?2",
+        )
+        .bind(&ctx.tenant)
+        .bind(id.to_string())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| Error::NotFound(format!("episode {id}")))?
+        .parse()
+        .map_err(|_| Error::Storage("episode has an invalid scope".into()))?;
+        let outcome = facts::purge_episode(&mut tx, ctx, &scope, id).await?;
         insights::facts_changed(&mut tx, ctx, &outcome.touched, now).await?;
         let mut detail = facts::purge_detail(&outcome.report);
         detail["facts_requarantined"] = json!(outcome.facts_requarantined);
@@ -259,6 +411,7 @@ impl MemoryStore for SqliteStore {
             trust,
         };
         let inserted = facts::apply_ops(&mut tx, ctx, &episode, &ops, now).await?;
+        links::after_commit(&mut tx, ctx, &episode.scope, &inserted).await?;
         let named = crate::insight_rules::op_fact_ids(&ops);
         insights::after_apply(&mut tx, ctx, &named, &inserted, now).await?;
         sqlx::query("UPDATE episodes SET processed_at = ?3 WHERE tenant = ?1 AND id = ?2")
@@ -414,7 +567,8 @@ impl MemoryStore for SqliteStore {
             alias_keys.push(alias_key.clone());
         }
         sqlx::query(
-            "UPDATE entities SET aliases = ?3, alias_keys = ?4 WHERE tenant = ?1 AND id = ?2",
+            "UPDATE entities SET aliases = ?3, alias_keys = ?4, \
+                 linked = linked AND alias_keys = ?4 WHERE tenant = ?1 AND id = ?2",
         )
         .bind(&ctx.tenant)
         .bind(id.to_string())
@@ -861,103 +1015,8 @@ impl MemoryStore for SqliteStore {
         filter: &FactFilter,
         edge_limit: i64,
     ) -> Result<GraphNeighborhood> {
-        if !(1..=5).contains(&depth) {
-            return Err(Error::InvalidInput(format!(
-                "depth must be in 1..=5, got {depth}"
-            )));
-        }
-        if edge_limit < 1 {
-            return Err(Error::InvalidInput(format!(
-                "edge_limit must be positive, got {edge_limit}"
-            )));
-        }
-        let edge_limit = edge_limit.min(MAX_GRAPH_EDGES);
-        let scope_texts = json_array(&crate::validate::scope_strings(scopes))?;
-        let now = Utc::now();
-        let as_of = rows::timestamp(filter.as_of.unwrap_or(now));
-        let known_at = rows::timestamp(filter.known_at.unwrap_or(now));
-        let mut tx = self.tenant_tx(ctx).await?;
-        let root_row = sqlx::query(
-            "SELECT id FROM entities WHERE tenant = ?1 AND id = ?2 \
-             AND scope IN (SELECT value FROM json_each(?3))",
-        )
-        .bind(&ctx.tenant)
-        .bind(root.to_string())
-        .bind(&scope_texts)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(db)?;
-        if root_row.is_none() {
-            return Err(Error::NotFound(format!("entity {root}")));
-        }
-
-        let visibility = rows::visible(4, 5);
-        let sql = format!(
-            "WITH hits AS MATERIALIZED (\
-                 SELECT DISTINCT f.id FROM facts f JOIN json_each(?2) frontier \
-                   ON f.subject_id = frontier.value OR f.object_id = frontier.value \
-                 WHERE f.tenant = ?1 AND f.scope IN (SELECT value FROM json_each(?3)) \
-                   AND f.id NOT IN (SELECT value FROM json_each(?7)) AND {visibility} \
-                 ORDER BY f.id DESC LIMIT ?6)\
-             SELECT {FACT_COLS} FROM hits JOIN facts f ON f.tenant = ?1 AND f.id = hits.id \
-             ORDER BY f.id DESC"
-        );
-        let mut seen = BTreeSet::from([root]);
-        let mut seen_edges: Vec<Uuid> = Vec::new();
-        let mut edges = Vec::new();
-        let mut frontier = vec![root];
-        for _ in 0..depth {
-            if frontier.is_empty() {
-                break;
-            }
-            let remaining = edge_limit - edges.len() as i64;
-            if remaining <= 0 {
-                tracing::debug!(%root, depth, edge_limit, "graph walk stopped at the edge limit");
-                break;
-            }
-            let found = sqlx::query(AssertSqlSafe(sql.as_str()))
-                .bind(&ctx.tenant)
-                .bind(json_array(&uuid_strings(frontier))?)
-                .bind(&scope_texts)
-                .bind(as_of)
-                .bind(known_at)
-                .bind(remaining)
-                .bind(json_array(&uuid_strings(seen_edges.clone()))?)
-                .fetch_all(&mut *tx)
-                .await
-                .map_err(db)?;
-            let mut next = Vec::new();
-            for row in &found {
-                let fact = rows::fact(row)?;
-                seen_edges.push(fact.id);
-                for entity in std::iter::once(fact.subject_id).chain(fact.object_id) {
-                    if seen.insert(entity) {
-                        next.push(entity);
-                    }
-                }
-                edges.push(fact);
-            }
-            frontier = next;
-        }
-
-        let ids = json_array(&uuid_strings(seen))?;
-        let sql = format!(
-            "SELECT {ENTITY_COLS} FROM entities e WHERE e.tenant = ?1 \
-             AND e.id IN (SELECT value FROM json_each(?2)) ORDER BY e.id"
-        );
-        let found = sqlx::query(AssertSqlSafe(sql))
-            .bind(&ctx.tenant)
-            .bind(ids)
-            .fetch_all(&mut *tx)
+        self.walk(ctx, scopes, root, depth, filter, edge_limit, false)
             .await
-            .map_err(db)?;
-        let entities = found.iter().map(rows::entity).collect::<Result<_>>()?;
-        tx.commit().await.map_err(db)?;
-        Ok(GraphNeighborhood {
-            root,
-            entities,
-            edges,
-        })
     }
 
     async fn list_blocks(&self, ctx: &RequestContext, agent_id: &str) -> Result<Vec<Block>> {

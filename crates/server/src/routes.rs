@@ -13,7 +13,8 @@ use axum::routing::{delete, get, post, put, MethodRouter};
 use axum::{Extension, Json, Router};
 use chrono::{DateTime, Utc};
 use memoryos_core::{
-    FactListState, InsightFilter, InsightLevel, InsightSourceRef, InsightStatus, MemoryStore, Scope,
+    FactListState, FactsAbout, InsightFilter, InsightLevel, InsightSourceRef, InsightStatus,
+    MemoryStore, Scope,
 };
 use memoryos_ingest::CommitRequest;
 use memoryos_retrieve::RecallRequest;
@@ -74,6 +75,7 @@ pub fn route_table() -> Vec<Route> {
         bearer("GET", "/v1/facts/{id}", get(get_fact)),
         bearer("GET", "/v1/facts/{id}/history", get(fact_history)),
         bearer("POST", "/v1/facts/{id}/invalidate", post(invalidate_fact)),
+        bearer("GET", "/v1/graph", get(graph)),
         bearer("GET", "/v1/entities/{id}", get(get_entity)),
         bearer("GET", "/v1/entities/{id}/neighbors", get(neighbors)),
         bearer("GET", "/v1/quarantine", get(list_quarantine)),
@@ -362,6 +364,8 @@ async fn list_scopes(
 struct FactsQuery {
     scope: Scope,
     state: Option<FactListState>,
+    entity: Option<Uuid>,
+    other: Option<Uuid>,
     limit: Option<i64>,
     before: Option<Uuid>,
 }
@@ -371,17 +375,38 @@ async fn list_facts(
     Extension(caller): Extension<Caller>,
     ApiQuery(query): ApiQuery<FactsQuery>,
 ) -> ApiResult<impl IntoResponse> {
+    if query.other.is_some() && query.entity.is_none() {
+        return Err(ApiError::invalid_input("other needs entity"));
+    }
+    let about = query.entity.map(|entity| FactsAbout {
+        entity,
+        other: query.other,
+    });
     let facts = state
         .services
         .list_facts(
             &caller,
             &query.scope,
             query.state,
+            about,
             query.limit,
             query.before,
         )
         .await?;
     Ok(Json(json!({"facts": facts})))
+}
+
+#[derive(Deserialize)]
+struct GraphQuery {
+    scope: Scope,
+}
+
+async fn graph(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    ApiQuery(query): ApiQuery<GraphQuery>,
+) -> ApiResult<impl IntoResponse> {
+    Ok(Json(state.services.graph(&caller, &query.scope).await?))
 }
 
 async fn get_fact(

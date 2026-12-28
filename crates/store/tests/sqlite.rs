@@ -391,7 +391,7 @@ async fn concurrent_apply_commit_applies_exactly_once() -> TestResult {
     assert_eq!(applied, 1);
     let all = db
         .store
-        .list_facts(&c, &scope, FactListState::All, 10, None)
+        .list_facts(&c, &scope, FactListState::All, None, 10, None)
         .await?;
     assert_eq!(all.len(), 3, "old fact plus the two committed facts");
     assert_eq!(db.store.facts_for_episode(&c, episode_id).await?.len(), 2);
@@ -428,7 +428,7 @@ async fn failed_commit_rolls_back_all_operations_and_can_retry() -> TestResult {
     assert!(is_not_found(failed));
     assert!(db
         .store
-        .list_facts(&c, &scope, FactListState::All, 10, None)
+        .list_facts(&c, &scope, FactListState::All, None, 10, None)
         .await?
         .is_empty());
     assert!(db
@@ -551,7 +551,7 @@ async fn tenant_b_cannot_read_search_change_or_reference_tenant_a_data() -> Test
     assert!(db.store.list_blocks(&b, "bot").await?.is_empty());
     assert!(db
         .store
-        .list_facts(&b, &scope, FactListState::All, 10, None)
+        .list_facts(&b, &scope, FactListState::All, None, 10, None)
         .await?
         .is_empty());
     assert!(db.store.scope_summaries(&b).await?.is_empty());
@@ -839,7 +839,7 @@ async fn expiry_is_an_exclusive_visibility_boundary_and_expired_facts_are_past()
         .is_empty());
     assert_eq!(
         db.store
-            .list_facts(&c, &scope, FactListState::Past, 10, None)
+            .list_facts(&c, &scope, FactListState::Past, None, 10, None)
             .await?
             .iter()
             .map(|view| view.fact.id)
@@ -988,7 +988,7 @@ async fn commits_enforce_source_trust_scope_embedding_and_time_rules() -> TestRe
     }
     assert!(db
         .store
-        .list_facts(&c, &scope, FactListState::All, 10, None)
+        .list_facts(&c, &scope, FactListState::All, None, 10, None)
         .await?
         .is_empty());
 
@@ -1572,7 +1572,7 @@ async fn text_search_ranks_filters_scope_and_treats_punctuation_as_data() -> Tes
     assert_eq!(either, both);
     assert_eq!(
         db.store
-            .list_facts(&c, &scope, FactListState::All, 10, None)
+            .list_facts(&c, &scope, FactListState::All, None, 10, None)
             .await?
             .len(),
         2
@@ -2049,7 +2049,7 @@ async fn list_facts_filters_states_enriches_entities_and_paginates_by_id() -> Te
 
     let current = db
         .store
-        .list_facts(&c, &scope, FactListState::Current, 10, None)
+        .list_facts(&c, &scope, FactListState::Current, None, 10, None)
         .await?;
     assert_eq!(
         current
@@ -2060,7 +2060,7 @@ async fn list_facts_filters_states_enriches_entities_and_paginates_by_id() -> Te
     );
     let past = db
         .store
-        .list_facts(&c, &scope, FactListState::Past, 10, None)
+        .list_facts(&c, &scope, FactListState::Past, None, 10, None)
         .await?;
     assert_eq!(
         past.iter().map(|view| view.fact.id).collect::<Vec<_>>(),
@@ -2068,7 +2068,7 @@ async fn list_facts_filters_states_enriches_entities_and_paginates_by_id() -> Te
     );
     let all = db
         .store
-        .list_facts(&c, &scope, FactListState::All, 10, None)
+        .list_facts(&c, &scope, FactListState::All, None, 10, None)
         .await?;
     let mut expected = vec![old, new, independent];
     expected.sort_by(|a, b| b.cmp(a));
@@ -2087,13 +2087,13 @@ async fn list_facts_filters_states_enriches_entities_and_paginates_by_id() -> Te
 
     let first_page = db
         .store
-        .list_facts(&c, &scope, FactListState::All, 2, None)
+        .list_facts(&c, &scope, FactListState::All, None, 2, None)
         .await?;
     assert_eq!(first_page.len(), 2);
     let cursor = first_page.last().expect("two rows").fact.id;
     let second_page = db
         .store
-        .list_facts(&c, &scope, FactListState::All, 2, Some(cursor))
+        .list_facts(&c, &scope, FactListState::All, None, 2, Some(cursor))
         .await?;
     assert_eq!(second_page.len(), 1);
     assert_eq!(second_page[0].fact.id, expected[2]);
@@ -2241,7 +2241,7 @@ async fn empty_tenant_and_malformed_inputs_are_domain_errors() -> TestResult {
     assert!(is_invalid(db.store.scope_summaries(&empty).await));
     assert!(is_invalid(
         db.store
-            .list_facts(&empty, &scope, FactListState::All, 10, None)
+            .list_facts(&empty, &scope, FactListState::All, None, 10, None)
             .await
     ));
     assert!(is_invalid(
@@ -2282,7 +2282,7 @@ async fn empty_tenant_and_malformed_inputs_are_domain_errors() -> TestResult {
     ));
     assert!(is_invalid(
         db.store
-            .list_facts(&c, &scope, FactListState::All, 0, None)
+            .list_facts(&c, &scope, FactListState::All, None, 0, None)
             .await
     ));
     assert!(is_invalid(
@@ -3458,3 +3458,26 @@ async fn insight_rows_keep_their_vector_and_text_index_rows() -> TestResult {
     pool.close().await;
     Ok(())
 }
+
+// ---- Graph links (shared with the PostgreSQL suite) ------------------------------------------
+
+#[macro_use]
+#[path = "support/graph_links.rs"]
+mod graph_link_suite;
+
+async fn graph_db() -> Res<(memoryos_store::Store, Db)> {
+    let db = db().await?;
+    let store = SqliteStore::connect(&db.path).await?;
+    Ok((memoryos_store::Store::Sqlite(store), db))
+}
+
+graph_link_tests!(graph_db();
+    a_named_entity_is_linked_by_the_commit,
+    a_later_entity_or_alias_links_older_facts,
+    mentions_stay_in_their_tenant_and_scope,
+    a_purge_removes_mentions_and_links_facts_again,
+    repair_merges_duplicates_once_and_a_dry_run_changes_nothing,
+    the_graph_counts_every_current_fact_and_no_other,
+    the_facts_behind_a_link_can_be_listed,
+    only_the_walk_that_asks_follows_mentions,
+);
