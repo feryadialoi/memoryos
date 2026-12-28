@@ -18,6 +18,9 @@ use crate::{db, PgStore, TENANT_TABLES};
 /// The links between facts, sent after all facts, because a fact can point at one sent later.
 pub const FACT_LINKS: &str = "fact_links";
 
+/// Sent last, without rows: the sender may never have repaired its graph (specs/graph-links.md).
+pub const GRAPH: &str = "graph";
+
 struct Table {
     name: &'static str,
     key: &'static [&'static str],
@@ -117,6 +120,10 @@ impl PgStore {
         table: &str,
         rows: Vec<Value>,
     ) -> Result<Imported> {
+        if table == GRAPH {
+            self.repair_graph(ctx, false).await?;
+            return Ok(Imported::default());
+        }
         let mut tx = self.tenant_tx(ctx).await?;
         let imported = if table == FACT_LINKS {
             link_facts(&mut tx, rows).await?

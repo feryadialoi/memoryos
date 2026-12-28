@@ -10,7 +10,7 @@ use axum::{Extension, Json};
 use memoryos_accounts::is_team_scope;
 use memoryos_core::{RequestContext, Trust, EMBEDDING_MODEL};
 use memoryos_hooks::Login;
-use memoryos_store::{Store, FACT_LINKS};
+use memoryos_store::{Store, FACT_LINKS, GRAPH};
 use reqwest::header::RETRY_AFTER;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -88,7 +88,10 @@ pub async fn import_rows(
         )));
     }
     refuse_team_spaces(&request.rows)?;
-    state.services.require_space(&caller).await?;
+    // Linking adds no memory, so an import that just filled the account can still finish.
+    if request.table != GRAPH {
+        state.services.require_space(&caller).await?;
+    }
     let imported = state
         .services
         .store
@@ -208,7 +211,10 @@ async fn copy(store: &Store, tenant: &str, account: Account) -> Result<(), Strin
     let (read, sent) = tokio::join!(store.export_tenant(&ctx, sender), copy.take(lines));
     sent?;
     read.map_err(cannot_read)?;
-    copy.compare().await
+    copy.compare().await?;
+    // After the comparison, because merging what was stored twice makes the account's counts smaller.
+    copy.account.store(GRAPH, Vec::new()).await?;
+    Ok(())
 }
 
 /// Compared with all the account can hold and not with what is left of it, because an import that
