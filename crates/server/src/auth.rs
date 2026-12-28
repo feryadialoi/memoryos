@@ -4,32 +4,28 @@ use axum::extract::{Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
-use memoryos_core::{ApiKey, MemoryStore, RequestContext, Scope};
-use sha2::{Digest, Sha256};
+use memoryos_accounts::token::random_secret;
+use memoryos_accounts::{all_scopes, SignedIn};
+use memoryos_core::{ApiKey, MemoryStore, RequestContext, Scope, Trust};
 
 use crate::app::AppState;
 use crate::error::{ApiError, ApiResult};
 
 const TOKEN_PREFIX: &str = "mos_";
-const TOKEN_BYTES: usize = 32;
 const MAX_SCOPES_PER_REQUEST: usize = 50;
 
 /// `mos_` and 43 url-safe characters from 32 random bytes.
 pub fn generate_token() -> Result<String, String> {
-    let mut bytes = [0u8; TOKEN_BYTES];
-    getrandom::fill(&mut bytes).map_err(|e| format!("no system randomness: {e}"))?;
-    Ok(format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes)))
+    random_secret().map(key_token)
+}
+
+/// The token of an API key around its random part.
+pub fn key_token(secret: String) -> String {
+    format!("{TOKEN_PREFIX}{secret}")
 }
 
 /// Lowercase hex SHA-256, the only form of a token that is stored.
-pub fn hash_token(token: &str) -> String {
-    Sha256::digest(token.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+pub use memoryos_accounts::token::hash as hash_token;
 
 /// `*` allows all, a trailing `*` matches a prefix, and anything else must be equal.
 pub fn pattern_matches(pattern: &str, scope: &str) -> bool {
@@ -98,6 +94,26 @@ impl Caller {
             actor: format!("key:{}", key.id),
         };
         Self { key, ctx }
+    }
+
+    /// A person in their browser: the rights `memoryos ui` has with the admin key of `memoryos setup`,
+    /// in their own tenant.
+    pub fn signed_in(signed_in: &SignedIn) -> Self {
+        let tenant = signed_in.user.tenant();
+        Self {
+            ctx: RequestContext {
+                tenant: tenant.clone(),
+                actor: format!("user:{}", signed_in.user.id),
+            },
+            key: ApiKey {
+                id: signed_in.session_id,
+                tenant,
+                name: "browser".into(),
+                scopes: all_scopes(),
+                max_trust: Trust::System,
+                is_admin: true,
+            },
+        }
     }
 
     fn allows(&self, scope: &Scope) -> bool {

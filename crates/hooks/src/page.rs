@@ -534,6 +534,7 @@ mod tests {
                 url: String::new(),
                 agent_key: Some("mos_agent".to_owned()),
                 admin_key: Some("mos_admin".to_owned()),
+                ..Default::default()
             },
         )
         .expect("save");

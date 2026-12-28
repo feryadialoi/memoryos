@@ -1,0 +1,25 @@
+[package]
+name = "memoryos-accounts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+memoryos-core.workspace = true
+memoryos-store.workspace = true
+base64 = "0.22"
+chrono.workspace = true
+getrandom = "0.3"
+openidconnect = "4.0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde.workspace = true
+sha2 = "0.10"
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls", "uuid", "chrono"] }
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

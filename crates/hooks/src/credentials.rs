@@ -18,6 +18,12 @@ pub struct Credentials {
     pub agent_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_key: Option<String>,
+    /// The email of the account `memoryos login` connected to. `None` for a server without accounts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The connection `memoryos logout` returns to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Box<Credentials>>,
 }
 
 pub fn path(env: Env<'_>) -> Result<PathBuf, String> {
@@ -51,6 +57,11 @@ pub fn save(env: Env<'_>, credentials: &Credentials) -> Result<(), String> {
     write_private(&path, text.as_bytes())
 }
 
+pub fn remove(env: Env<'_>) -> Result<(), String> {
+    let path = path(env)?;
+    fs::remove_file(&path).map_err(|e| format!("cannot delete {}: {e}", path.display()))
+}
+
 /// Writes a secret: mode 0600, in a directory with mode 0700.
 pub fn write_private(path: &Path, content: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
@@ -79,6 +90,7 @@ mod tests {
             url: "http://127.0.0.1:6366".to_owned(),
             agent_key: Some("mos_agent".to_owned()),
             admin_key: Some("mos_admin".to_owned()),
+            ..Credentials::default()
         }
     }
 

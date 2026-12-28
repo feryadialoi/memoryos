@@ -8,7 +8,7 @@ use memoryos_core::{
     Trust,
 };
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{AssertSqlSafe, PgPool, Postgres, Row, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 mod backend;
@@ -22,10 +22,12 @@ mod reflect;
 mod rows;
 mod sqlite;
 mod store_impl;
+mod transfer;
 mod validate;
 
 pub use backend::{Backend, Store};
 pub use sqlite::SqliteStore;
+pub use transfer::{delete_tenant, TENANT_TABLES};
 
 use rows::FACT_COLS;
 
@@ -267,21 +269,27 @@ impl PgStore {
     /// Both settings are transaction-local, so the pooled connection is clean on commit, rollback
     /// or drop.
     async fn tenant_tx(&self, ctx: &RequestContext) -> Result<Transaction<'_, Postgres>> {
-        if ctx.tenant.is_empty() {
-            return Err(Error::InvalidInput("tenant must not be empty".into()));
-        }
         let mut tx = self.pool.begin().await.map_err(db)?;
-        sqlx::query("SET LOCAL ROLE memoryos_app")
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
-        sqlx::query("SELECT set_config('app.tenant', $1, true)")
-            .bind(&ctx.tenant)
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        enter_tenant(&mut tx, &ctx.tenant).await?;
         Ok(tx)
     }
+}
+
+/// Makes the rest of the transaction act as `memoryos_app` for one tenant.
+async fn enter_tenant(tx: &mut PgConnection, tenant: &str) -> Result<()> {
+    if tenant.is_empty() {
+        return Err(Error::InvalidInput("tenant must not be empty".into()));
+    }
+    sqlx::query("SET LOCAL ROLE memoryos_app")
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    sqlx::query("SELECT set_config('app.tenant', $1, true)")
+        .bind(tenant)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    Ok(())
 }
 
 /// Maps a database error to a domain error. Message text only: PostgreSQL keeps row contents in

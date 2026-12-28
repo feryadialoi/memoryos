@@ -237,6 +237,36 @@ dc exec -T memoryos memoryos key revoke <id>
 
 Revoking takes effect on the next request: the drill went from 200 to 401 without a restart.
 
+## Accounts
+
+Google sign-in is off until these are set, for Compose in its `.env`:
+
+```bash
+MEMORYOS_PUBLIC_URL=https://memory.example      # the address people open, behind your https proxy
+MEMORYOS_GOOGLE_CLIENT_ID=...
+MEMORYOS_GOOGLE_CLIENT_SECRET=...
+MEMORYOS_SIGNUP=closed                          # or open: anyone with a Google account
+MEMORYOS_SIGNUP_EMAILS=you@example.com          # who may create an account while closed
+```
+
+In the Google Cloud console, create an OAuth client of type "Web application" with the redirect URI
+`<public URL>/auth/google/callback`. Publish the consent screen, or only its test users can sign in.
+
+- Someone cannot sign in: the server logs `sign-in failed` with the reason. The page says only whether
+  sign-up is closed, the email is unverified, the attempt expired, or it failed.
+- Close sign-up in one step: set `MEMORYOS_SIGNUP=closed` and restart. Accounts that exist keep working.
+- Sign one person out everywhere and disconnect their computers:
+
+```sql
+DELETE FROM browser_sessions WHERE user_id = '<id>';
+UPDATE api_keys SET revoked_at = now() WHERE user_id = '<id>' AND revoked_at IS NULL;
+```
+
+Roll back migration 0008 only while nobody has an account: drop `cli_login_codes`, `oauth_states`,
+`browser_sessions`, the three new columns of `api_keys`, `external_identities` and `users`, in that
+order, run `ALTER TABLE audit_events FORCE ROW LEVEL SECURITY`, and delete its row in
+`_sqlx_migrations`.
+
 ## Monitoring
 
 | Signal | Watch for |

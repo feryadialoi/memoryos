@@ -1271,16 +1271,29 @@ impl MemoryStore for PgStore {
         insights::search_insights_text(self, ctx, scopes, query, limit).await
     }
 
+    /// Records the use of a person's key at most every 5 minutes, for their list of devices.
     async fn find_api_key(&self, key_hash: &str) -> Result<Option<ApiKey>> {
         let sql = format!(
-            "SELECT {API_KEY_COLS} FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL"
+            "SELECT {API_KEY_COLS}, user_id IS NOT NULL AND \
+                 (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes') AS stale \
+             FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL"
         );
         let row = sqlx::query(AssertSqlSafe(sql))
             .bind(key_hash)
             .fetch_optional(&self.pool)
             .await
             .map_err(db)?;
-        row.as_ref().map(rows::api_key).transpose()
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        if row.try_get("stale").map_err(db)? {
+            sqlx::query("UPDATE api_keys SET last_used_at = now() WHERE key_hash = $1")
+                .bind(key_hash)
+                .execute(&self.pool)
+                .await
+                .map_err(db)?;
+        }
+        rows::api_key(&row).map(Some)
     }
 
     async fn create_api_key(

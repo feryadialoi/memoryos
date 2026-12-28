@@ -46,6 +46,9 @@ pub struct RecallResponse { facts: Vec<ScoredFact> }
 
 // memoryos-sdk: thin HTTP client over docs/openapi.yaml
 MemoryOs::connect(base_url, api_key)
+
+// memoryos-accounts, Postgres only: people, sign-in, sessions and devices (specs/accounts.md)
+Accounts::connect(database_url: &str, oidc: OidcSettings, signup: Signup) -> Result<Accounts>
 ```
 
 `LocalEmbedder` uses `multilingual-e5-small` through `fastembed`, downloads the model on first use,
@@ -284,6 +287,10 @@ AND (invalidated_at IS NULL OR invalidated_at > K)
   for people are created with `max_trust` `system`.
 - Invalidating a fact in a `user:*` or `shared:*` scope requires `max_trust` of at least `user`, even at
   equal trust: an agent must not delete by retraction what it cannot add without review.
+- Accounts (`specs/accounts.md`, ADR 0010) are off unless configured in section 10. Each person has the
+  tenant `u_<id>`. `memoryos login` gives a computer two keys for it: one with `max_trust` `agent`, and
+  one with `is_admin` and `max_trust` `system`. A browser session acts with the rights of the second
+  key, limited to the operations of `memoryos ui`. `memoryos_app` has no rights on the account tables.
 
 ## 7. Retrieval
 
@@ -492,6 +499,12 @@ second, and then get 429 before the database is read, except tokens that have wo
 MCP revision 2026-07-28 and earlier, and rejects any `Origin` that is not localhost. It has no CORS
 layer, so browser clients on other origins are not supported.
 
+A server with accounts also serves the browser page at `/`, sign-in under `/auth`, the person's account
+under `/account`, and the page's requests under `/api`. These belong to the page and to
+`memoryos login`, not to the contract in `docs/openapi.yaml`, and may change with either. `/api` and
+`/account` need the session cookie and an `X-MemoryOS-UI` header. A server without accounts answers
+404 for all of them.
+
 Pages: title, body, summary and section limits are in section 8. `GET /v1/pages` returns at most 500
 pages, default 100.
 
@@ -519,6 +532,11 @@ The environment wins. A missing file is no settings; one that cannot be read sto
 | `MEMORYOS_RERANK_MODEL` | `bge-reranker-base` | One of `bge-reranker-base`, `bge-reranker-v2-m3`, `jina-reranker-v1-turbo-en`, `ms-marco-minilm-l6`, `laya-multilingual`, each pinned to a Hugging Face revision. `memoryos reranker list` shows sizes and languages. Laya is a decision model asked whether each statement answers the query, not a cross-encoder |
 | `MEMORYOS_REFLECT_MIN_FACTS` | `3` | Fewest uncited facts on one subject that a reflect batch offers as a topic, 2 to 1000 |
 | `MEMORYOS_RERANK_TOP` | `10` | Most facts one recall sends to the reranker, as `min(limit * 2, this)`. Below 2 nothing is reranked |
+| `MEMORYOS_PUBLIC_URL` | unset | The address people open, such as `https://memory.example`. With the next two it turns accounts on; needs Postgres, and https unless it is localhost |
+| `MEMORYOS_GOOGLE_CLIENT_ID`, `MEMORYOS_GOOGLE_CLIENT_SECRET` | unset | A Google OAuth client whose redirect URI is `<public URL>/auth/google/callback` |
+| `MEMORYOS_SIGNUP` | `closed` | `open` lets anyone with a Google account create one. `closed` lets only the addresses in the next line. Existing accounts can always sign in |
+| `MEMORYOS_SIGNUP_EMAILS` | none | Comma list of addresses that may create an account while sign-up is closed |
+| `MEMORYOS_OIDC_ISSUER` | `https://accounts.google.com` | For tests with a stand-in for Google |
 
 The reranker loads after the embedder. It never stops the server from starting: until it has loaded, or
 if it fails, recall keeps the fused order. `/readyz` reports it as `reranker`: `loading`, `ready`,

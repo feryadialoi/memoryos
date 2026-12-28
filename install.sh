@@ -9,6 +9,8 @@
 #
 # MEMORYOS_BIN_DIR           where to put the program (default ~/.local/bin)
 # MEMORYOS_AGENT             claude-code (default), opencode, pi, codex or agy
+# MEMORYOS_LOGIN             a server to sign in to, such as https://memoryos.feryadi.dev. This
+#                            machine then runs no server and no models of its own.
 # MEMORYOS_VERSION           a release tag such as v0.1.3 (default: the latest)
 # MEMORYOS_INSTALL_RERANKER  a model from `memoryos reranker list`, or off. Without it, a terminal
 #                            is asked once; with no terminal the default model is used.
@@ -77,7 +79,12 @@ case ":$PATH:" in
         ;;
 esac
 
-# Not MEMORYOS_RERANK_MODEL: the server reads that one, and `off` is not a model name to it.
+if [ -n "${MEMORYOS_LOGIN:-}" ]; then
+    "$bin_dir/memoryos" login "$MEMORYOS_LOGIN" --agent "$agent"
+    exit
+fi
+
+# Not MEMORYOS_RERANK_MODEL:the server reads that one, and `off` is not a model name to it.
 reranker="${MEMORYOS_INSTALL_RERANKER:-}"
 # Under `curl | bash` the script is stdin, so the question goes to the terminal itself.
 if [ -z "$reranker" ] && [ -t 1 ] && { exec 3</dev/tty; } 2>/dev/null; then

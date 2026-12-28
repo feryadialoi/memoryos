@@ -10,6 +10,10 @@ mod pages_shared;
 #[path = "../insights_shared/mod.rs"]
 mod insights_shared;
 
+#[path = "../google_stub/mod.rs"]
+mod google_stub;
+
+mod accounts;
 mod api;
 mod authorization;
 mod common;

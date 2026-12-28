@@ -4,6 +4,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use memoryos_accounts::{OidcSettings, Signup};
 use memoryos_core::REFLECT_MIN_FACTS_DEFAULT;
 use memoryos_embed::RerankModel;
 use memoryos_ingest::SingleValued;
@@ -32,6 +33,8 @@ pub struct Config {
     /// `MEMORYOS_REFLECT_MIN_FACTS`: the fewest uncited facts on one subject that a reflect batch
     /// offers as a topic.
     pub reflect_min_facts: i64,
+    /// `None` when this server has no accounts, as on a person's own computer.
+    pub accounts: Option<AccountsConfig>,
     /// `MEMORYOS_TEST_EMBEDDER`, in milliseconds per call: use the test embedder, not the model.
     #[cfg(feature = "test-embedder")]
     pub test_embedder_delay: Option<Duration>,
@@ -121,6 +124,7 @@ impl Config {
             rerank_model: rerank.model,
             rerank_top: rerank.top,
             reflect_min_facts: reflect_min_facts(&get)?,
+            accounts: accounts_from(&get, store_backend)?,
             #[cfg(feature = "test-embedder")]
             test_embedder_delay: get("MEMORYOS_TEST_EMBEDDER")
                 .map(|millis| {
@@ -151,6 +155,81 @@ fn database_from(get: &impl Fn(&str) -> Option<String>) -> ConfigResult<(Backend
         return Err("DATABASE_URL must be a sqlite URL when MEMORYOS_STORE=sqlite".into());
     }
     Ok((backend, url))
+}
+
+/// Accounts and the browser page (specs/accounts.md), when they are configured.
+#[derive(Clone)]
+pub struct AccountsConfig {
+    pub oidc: OidcSettings,
+    pub signup: Signup,
+    /// The public URL is https, so cookies are Secure.
+    pub secure: bool,
+}
+
+const GOOGLE_ISSUER: &str = "https://accounts.google.com";
+
+fn accounts_from(
+    get: &impl Fn(&str) -> Option<String>,
+    backend: Backend,
+) -> ConfigResult<Option<AccountsConfig>> {
+    const NAMES: [&str; 3] = [
+        "MEMORYOS_PUBLIC_URL",
+        "MEMORYOS_GOOGLE_CLIENT_ID",
+        "MEMORYOS_GOOGLE_CLIENT_SECRET",
+    ];
+    let [public_url, client_id, client_secret] = match NAMES.map(get) {
+        [None, None, None] => return Ok(None),
+        [Some(url), Some(id), Some(secret)] => [url, id, secret],
+        found => {
+            let missing: Vec<&str> = NAMES
+                .into_iter()
+                .zip(found)
+                .filter_map(|(name, value)| value.is_none().then_some(name))
+                .collect();
+            return Err(format!("accounts also need {}", missing.join(" and ")));
+        }
+    };
+    if backend == Backend::Sqlite {
+        return Err("accounts need Postgres: unset MEMORYOS_PUBLIC_URL or MEMORYOS_STORE".into());
+    }
+    let url = reqwest::Url::parse(public_url.trim())
+        .map_err(|e| format!("MEMORYOS_PUBLIC_URL is not a URL: {e}"))?;
+    let secure = url.scheme() == "https";
+    let local = url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1"));
+    if !(secure || local) {
+        return Err("MEMORYOS_PUBLIC_URL must be https, or http on localhost".into());
+    }
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return Err(
+            "MEMORYOS_PUBLIC_URL must be only a host, such as https://memory.example".into(),
+        );
+    }
+    Ok(Some(AccountsConfig {
+        oidc: OidcSettings {
+            issuer: get("MEMORYOS_OIDC_ISSUER").unwrap_or_else(|| GOOGLE_ISSUER.into()),
+            client_id,
+            client_secret,
+            redirect_url: format!("{url}auth/google/callback"),
+        },
+        signup: signup(get)?,
+        secure,
+    }))
+}
+
+fn signup(get: &impl Fn(&str) -> Option<String>) -> ConfigResult<Signup> {
+    let mode = get("MEMORYOS_SIGNUP").unwrap_or_else(|| "closed".into());
+    match mode.trim().to_ascii_lowercase().as_str() {
+        "open" => Ok(Signup::Open),
+        "closed" => Ok(Signup::Closed(
+            get("MEMORYOS_SIGNUP_EMAILS")
+                .unwrap_or_default()
+                .split(',')
+                .map(|email| email.trim().to_lowercase())
+                .filter(|email| !email.is_empty())
+                .collect(),
+        )),
+        _ => Err("MEMORYOS_SIGNUP must be open or closed".into()),
+    }
 }
 
 fn reranker_mode(get: &impl Fn(&str) -> Option<String>) -> ConfigResult<RerankerMode> {
@@ -223,6 +302,69 @@ mod tests {
         assert_eq!(config.store_backend, Backend::Postgres);
         assert_eq!(config.rate_limit_rps, 100);
         assert_eq!(config.bind, "127.0.0.1:6366");
+    }
+
+    const ACCOUNTS: [(&str, &str); 4] = [
+        DB,
+        ("MEMORYOS_PUBLIC_URL", "https://memory.example"),
+        ("MEMORYOS_GOOGLE_CLIENT_ID", "id"),
+        ("MEMORYOS_GOOGLE_CLIENT_SECRET", "secret"),
+    ];
+
+    fn accounts_with(extra: &[(&str, &str)]) -> ConfigResult<Config> {
+        load(&[ACCOUNTS.as_slice(), extra].concat())
+    }
+
+    #[test]
+    fn accounts_are_off_until_all_three_settings_are_there() {
+        assert!(load(&[DB]).expect("valid").accounts.is_none());
+        let accounts = accounts_with(&[]).expect("valid").accounts.expect("on");
+        assert!(accounts.secure);
+        assert_eq!(accounts.oidc.issuer, "https://accounts.google.com");
+        assert_eq!(
+            accounts.oidc.redirect_url,
+            "https://memory.example/auth/google/callback"
+        );
+        let error = message(load(&ACCOUNTS[..2]));
+        assert!(error.contains("MEMORYOS_GOOGLE_CLIENT_ID and MEMORYOS_GOOGLE_CLIENT_SECRET"));
+    }
+
+    // spec: accounts.R-001
+    #[test]
+    fn accounts_need_postgres_and_an_address_that_is_safe_to_use() {
+        let sqlite = accounts_with(&[
+            ("MEMORYOS_STORE", "sqlite"),
+            ("DATABASE_URL", "sqlite://x.db"),
+        ]);
+        assert!(message(sqlite).contains("Postgres"));
+        for bad in [
+            "http://memory.example",
+            "ftp://localhost",
+            "https://memory.example/app",
+            "memory.example",
+        ] {
+            let error = message(accounts_with(&[("MEMORYOS_PUBLIC_URL", bad)]));
+            assert!(error.contains("MEMORYOS_PUBLIC_URL"), "{bad}: {error}");
+        }
+        let local = accounts_with(&[("MEMORYOS_PUBLIC_URL", "http://localhost:6366")]);
+        assert!(!local.expect("valid").accounts.expect("on").secure);
+    }
+
+    #[test]
+    fn signup_is_closed_unless_opened() {
+        let signup = |extra: &[(&str, &str)]| {
+            accounts_with(extra).map(|config| config.accounts.expect("on").signup)
+        };
+        assert!(matches!(signup(&[]), Ok(Signup::Closed(emails)) if emails.is_empty()));
+        let listed = signup(&[("MEMORYOS_SIGNUP_EMAILS", "Ada@example.com, ,b@c.d")]);
+        assert!(
+            matches!(listed, Ok(Signup::Closed(emails)) if emails == ["ada@example.com", "b@c.d"])
+        );
+        assert!(matches!(
+            signup(&[("MEMORYOS_SIGNUP", "open")]),
+            Ok(Signup::Open)
+        ));
+        assert!(signup(&[("MEMORYOS_SIGNUP", "yes")]).is_err());
     }
 
     #[test]

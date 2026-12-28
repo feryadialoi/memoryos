@@ -52,6 +52,14 @@ impl ApiError {
         )
     }
 
+    /// For a browser: `message` says what to do, not which token was missing.
+    pub fn signed_out(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            ..Self::unauthorized()
+        }
+    }
+
     pub fn rate_limited(retry_after_secs: u64) -> Self {
         Self {
             retry_after_secs: Some(retry_after_secs),

@@ -31,6 +31,7 @@ use crate::service::{
     CandidatesRequest, InsightWriteRequest, PageWriteRequest, PutBlockRequest, ReflectBatchRequest,
     ReflectDeclineRequest,
 };
+use crate::web;
 
 const READY_DATABASE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -118,6 +119,7 @@ pub fn route_table() -> Vec<Route> {
             get(page_versions),
         ),
         bearer("DELETE", "/v1/users/{user_id}/memory", delete(delete_user)),
+        bearer("DELETE", "/v1/device", delete(web::disconnect_device)),
         bearer("GET", "/v1/insights", get(list_insights)),
         bearer("POST", "/v1/insights", post(write_insight)),
         bearer(
@@ -161,6 +163,10 @@ pub fn router(state: &AppState) -> Router<AppState> {
         } else {
             protected = protected.route(route.path, route.handler);
         }
+    }
+    if let Some(accounts) = &state.accounts {
+        let served = open.clone().merge(protected.clone());
+        open = open.merge(web::router(state, accounts.clone(), served));
     }
     let protected = protected.route_layer(axum::middleware::from_fn_with_state(
         state.clone(),

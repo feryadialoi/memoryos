@@ -114,6 +114,20 @@ impl Store {
         dispatch!(self, repair_graph(ctx, dry_run))
     }
 
+    /// Sends everything the tenant holds, one JSON object per line. Postgres only, as accounts are.
+    pub async fn export_tenant(
+        &self,
+        ctx: &RequestContext,
+        lines: tokio::sync::mpsc::Sender<String>,
+    ) -> Result<()> {
+        match self {
+            Self::Postgres(store) => store.export_tenant(ctx, lines).await,
+            Self::Sqlite(_) => Err(memoryos_core::Error::InvalidInput(
+                "an export needs Postgres".into(),
+            )),
+        }
+    }
+
     pub async fn list_quarantined_matching(
         &self,
         ctx: &RequestContext,

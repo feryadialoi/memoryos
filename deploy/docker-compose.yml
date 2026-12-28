@@ -81,7 +81,13 @@ services:
       MEMORYOS_RERANKER: ${MEMORYOS_RERANKER:-}
       MEMORYOS_RERANK_MODEL: ${MEMORYOS_RERANK_MODEL:-}
       MEMORYOS_RERANK_TOP: ${MEMORYOS_RERANK_TOP:-}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      # Accounts with Google sign-in, off unless the first three are set. See docs/runbook.md.
+      MEMORYOS_PUBLIC_URL: ${MEMORYOS_PUBLIC_URL:-}
+      MEMORYOS_GOOGLE_CLIENT_ID: ${MEMORYOS_GOOGLE_CLIENT_ID:-}
+      MEMORYOS_GOOGLE_CLIENT_SECRET: ${MEMORYOS_GOOGLE_CLIENT_SECRET:-}
+      MEMORYOS_SIGNUP: ${MEMORYOS_SIGNUP:-}
+      MEMORYOS_SIGNUP_EMAILS: ${MEMORYOS_SIGNUP_EMAILS:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT:${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     # /readyz fails until the embedding model has loaded, up to 15 minutes on a first start. The
     # reranking model loads after it and does not hold readiness back.
     healthcheck:

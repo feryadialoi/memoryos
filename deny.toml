@@ -19,6 +19,9 @@ ignore = [
     # for timestamps and also pulled in by sqlx-core, so it stays in the tree until both move to jiff
     # or time.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no patched version, also required by sqlx-core" },
+    # A timing leak of private keys. The server holds no RSA private key: openidconnect only checks
+    # Google's signatures with public keys. Tests sign with a throwaway key.
+    { id = "RUSTSEC-2023-0071", reason = "rsa timing leak concerns private keys; we only verify with public keys, via openidconnect" },
 ]
 
 [licenses]

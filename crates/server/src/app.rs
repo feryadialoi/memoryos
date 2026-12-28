@@ -7,6 +7,7 @@ use std::time::Duration;
 use axum::extract::DefaultBodyLimit;
 use axum::http::Response;
 use axum::Router;
+use memoryos_accounts::Accounts;
 use memoryos_core::{Embedder, MemoryStore, Reranker};
 use memoryos_embed::{LocalEmbedder, LocalReranker, RerankModel};
 use memoryos_ingest::{HostCommitter, PageWriter};
@@ -22,8 +23,9 @@ use crate::rate_limit::{FailedAuthLimiter, RateLimiter};
 use crate::readiness::{warm_up, warm_up_embedder, ModelReadiness, WarmUpTiming};
 use crate::service::Services;
 use crate::telemetry::Metrics;
+use crate::web::Web;
 
-const MAX_BODY_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// How long in-flight requests may finish after a shutdown signal. Under the 30 seconds an
 /// orchestrator usually allows before it kills the process.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
@@ -39,6 +41,8 @@ pub struct AppState {
     /// The model this server reranks with, `None` when reranking is off.
     pub(crate) reranker_model: Option<RerankModel>,
     pub(crate) request_timeout: Duration,
+    /// `None` when this server has no accounts and no browser page.
+    pub(crate) accounts: Option<Web>,
 }
 
 /// The local reranker, unless the configuration turns it off. A test embedder build that uses the
@@ -127,6 +131,17 @@ pub async fn serve(
         shutdown.clone(),
     ));
 
+    let accounts = match config.accounts {
+        Some(settings) => Some(Web {
+            accounts: Accounts::connect(&config.database_url, settings.oidc, settings.signup)
+                .await
+                .map(Arc::new)
+                .map_err(|e| format!("cannot set up accounts: {e}"))?,
+            secure: settings.secure,
+        }),
+        None => None,
+    };
+
     let state = AppState {
         services: Arc::new(services),
         metrics,
@@ -136,6 +151,7 @@ pub async fn serve(
         reranker_readiness,
         reranker_model,
         request_timeout: config.request_timeout,
+        accounts,
     };
 
     tracing::info!("server started");

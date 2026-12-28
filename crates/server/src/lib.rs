@@ -18,6 +18,7 @@ pub mod telemetry;
 pub mod tui;
 pub mod ui;
 mod update;
+mod web;
 
 /// The release version CI stamps in through `MEMORYOS_VERSION`, else the crate's.
 pub const VERSION: &str = match option_env!("MEMORYOS_VERSION") {

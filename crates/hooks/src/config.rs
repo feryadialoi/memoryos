@@ -21,20 +21,25 @@ pub fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// The server URL, without a trailing slash. Refuses credentials in the URL, because it gets
-/// written to configuration files.
+/// The server URL, without a trailing slash.
 pub fn base_url(env: Env<'_>) -> Result<String, String> {
     let stored = || credentials::load(env).map(|c| c.map(|c| c.url).filter(|u| !u.is_empty()));
     let raw = match env("MEMORYOS_URL") {
         Some(url) => url,
         None => stored()?.unwrap_or_else(|| DEFAULT_URL.to_owned()),
     };
-    let url = Url::parse(raw.trim()).map_err(|e| format!("MEMORYOS_URL is not a URL: {e}"))?;
+    server_url(&raw).map_err(|problem| format!("MEMORYOS_URL {problem}"))
+}
+
+/// A server address without its trailing slash. Refuses credentials in it, because it gets written
+/// to configuration files.
+pub fn server_url(raw: &str) -> Result<String, String> {
+    let url = Url::parse(raw.trim()).map_err(|e| format!("is not a URL: {e}"))?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("MEMORYOS_URL must use http or https".to_owned());
+        return Err("must use http or https".to_owned());
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("MEMORYOS_URL must not contain credentials".to_owned());
+        return Err("must not contain credentials".to_owned());
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
@@ -298,6 +303,7 @@ mod tests {
             url: "http://stored:1".to_owned(),
             agent_key: Some("mos_agent".to_owned()),
             admin_key: Some("mos_admin".to_owned()),
+            ..credentials::Credentials::default()
         };
         let pairs = [("HOME", home.as_str())];
         credentials::save(&with(&pairs), &stored).expect("save");
@@ -322,6 +328,7 @@ mod tests {
             url: "http://stored:1".to_owned(),
             agent_key: None,
             admin_key: Some("mos_admin".to_owned()),
+            ..credentials::Credentials::default()
         };
         let pairs = [("HOME", home.as_str())];
         credentials::save(&with(&pairs), &stored).expect("save");

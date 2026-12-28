@@ -183,7 +183,7 @@ async function api(path, options) {
       body: options?.body ? JSON.stringify(options.body) : undefined,
     });
   } catch {
-    throw Object.assign(new Error("This page lost its connection. Is `memoryos ui` still running?"), { status: 0 });
+    throw Object.assign(new Error(CLOUD ? "Cannot reach the server. Check your connection." : "This page lost its connection. Is `memoryos ui` still running?"), { status: 0 });
   }
   const text = await response.text();
   let body = null;
@@ -388,7 +388,8 @@ async function loadPage(slug, version) {
 
 function guarded(work) {
   return work().catch((error) => {
-    if (error.status === 0 || error.code === "server_unreachable" || error.status === 401) {
+    if (CLOUD && error.status === 401) showSignIn();
+    else if (error.status === 0 || error.code === "server_unreachable" || error.status === 401) {
       S.offline = error.message;
       render();
     } else {
@@ -398,6 +399,7 @@ function guarded(work) {
 }
 
 function selectScope(scope) {
+  accountOpen = false;
   S.scope = scope;
   S.drawer = null;
   S.ask = null;
@@ -415,6 +417,7 @@ function selectScope(scope) {
 }
 
 function selectTab(tab) {
+  accountOpen = false;
   if (tab === "pages" && S.tab === "pages") S.page = null;
   S.tab = tab;
   S.ask = null;
@@ -616,6 +619,8 @@ async function refresh(quiet) {
     await Promise.all([loadScopes(), loadHealth()]);
     const recovered = Boolean(S.offline);
     S.offline = null;
+    // The account page shows no memory, so new facts must not redraw it. They show once it closes.
+    if (accountOpen) return renderRail();
     const signature = countsSignature();
     const changed = recovered || signature !== S.signature;
     S.signature = signature;
@@ -639,12 +644,19 @@ function render() {
       h("p", {}, "Run ", h("code", {}, "memoryos ui"), " and open the full address it prints.")));
     return;
   }
+  if (CLOUD && !account) {
+    document.getElementById("drawer")?.remove();
+    app.replaceChildren(renderSignIn());
+    return;
+  }
   app.replaceChildren(h("div", { class: "shell" },
     h("aside", { class: "rail", id: "rail" }),
     h("main", { class: "main" },
       S.offline && h("div", { class: "banner", role: "alert" }, S.offline),
-      renderHead(),
-      h("div", { class: `body${S.tab === "map" && !S.ask && S.scope ? " flush" : ""}`, id: "body" }))));
+      h("div", { class: "mobile-account" }, accountButton()),
+      accountOpen
+        ? h("div", { class: "body" }, renderAccount())
+        : [renderHead(), h("div", { class: `body${S.tab === "map" && !S.ask && S.scope ? " flush" : ""}`, id: "body" })])));
   renderRail();
   renderBody();
   renderDrawer();
@@ -660,11 +672,13 @@ function renderRail() {
       h("img", { class: "brand-mark", alt: "", src: document.querySelector("link[rel=icon]").href }), "MemoryOS"),
     groups.map(([kind, title]) => {
       const items = S.scopes.filter((item) => scopeParts(item.scope).kind === kind);
-      if (kind === "shared") return h("div", { class: "rail-group" }, h("h2", {}, title), items.map(renderSpace), renderNewSpace());
+      // A new space starts in the editor of this computer, which a server does not have.
+      if (kind === "shared" && !CLOUD) return h("div", { class: "rail-group" }, h("h2", {}, title), items.map(renderSpace), renderNewSpace());
       if (!items.length) return null;
       return h("div", { class: "rail-group" }, h("h2", {}, title), items.map(renderSpace));
     }),
     S.truncated && h("p", { class: "help" }, "Showing the 500 most recently used spaces."),
+    accountButton(),
     h("div", { class: "rail-foot" }, healthDot(), h("span", {}, healthLabel()), h("span", { class: "spacer" }),
       h("button", { class: "icon-btn", title: "Refresh", "aria-label": "Refresh", onclick: () => refresh(false) }, icon(ICONS.refresh)),
       h("button", { class: "icon-btn", title: "Switch light and dark", "aria-label": "Switch light and dark", onclick: toggleTheme }, icon(ICONS.theme))),
@@ -704,11 +718,12 @@ function openDialog({ title, intro, fields, submit, onSubmit }) {
     h("div", { class: "dialog-actions" },
       h("button", { class: "btn", onclick: close }, "Cancel"),
       h("button", { class: "btn primary", onclick: send }, submit)));
-  dialog.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); send(); } });
+  // Enter on a button presses that button, so Cancel stays Cancel.
+  dialog.addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target.tagName !== "BUTTON") { event.preventDefault(); send(); } });
   dialog.addEventListener("close", () => dialog.remove());
   document.body.append(dialog);
   dialog.showModal();
-  inputs[0].focus();
+  inputs[0]?.focus();
 }
 
 // "+ New space": a shared space and its first page. The space exists once that page is saved.
@@ -829,8 +844,13 @@ function renderBody() {
 
 function welcome() {
   if (S.offline) {
+    if (CLOUD) return empty("Cannot reach MemoryOS", "Check your connection, then refresh this page.");
     return h("div", { class: "empty" }, h("h2", {}, "Cannot reach MemoryOS"),
       h("p", {}, "Start the server with ", h("code", {}, "memoryos setup"), ", then refresh this page."));
+  }
+  if (CLOUD) {
+    return h("div", { class: "empty" }, h("h2", {}, "Nothing remembered yet"),
+      h("p", {}, "Connect the computer where your agent runs. What it remembers shows up here."), connectSteps());
   }
   return h("div", { class: "empty" }, h("h2", {}, "Nothing remembered yet"),
     h("p", {}, "Work with your agent and ask it to remember something. It will show up here."));
@@ -2250,6 +2270,7 @@ const VERSION_STATUS = {
 
 // "New page": a name, then the editor opens on an empty page; saving creates it.
 function renderNewPage() {
+  if (CLOUD) return null;
   const scope = S.scope;
   const start = () => openDialog({
     title: "New page",
@@ -2272,7 +2293,7 @@ function renderPages() {
     `${pending} edit${pending === 1 ? "" : "s"} waiting for review`);
   if (!S.pages.length) {
     return h("div", { class: "empty" }, h("h2", {}, "No pages yet"),
-      h("p", {}, "Runbooks, guides and other pages for this space show up here. Start one with New page, or let your agent write one."),
+      h("p", {}, `Runbooks, guides and other pages for this space show up here. ${CLOUD ? "Ask your agent to write one." : "Start one with New page, or let your agent write one."}`),
       h("p", { css: { "margin-top": "10px" } }, renderNewPage()),
       waiting && h("p", { css: { "margin-top": "10px" } }, waiting));
   }
@@ -2318,7 +2339,7 @@ function renderPage() {
           latest && h("button", { class: "link-btn", onclick: () => openPage(slug) }, `Read version ${latest.version}, the current one`)),
         h("div", { class: "page-head" },
           h("h2", { class: "page-title" }, data.title),
-          !older && h("button", {
+          !older && !CLOUD && h("button", {
             class: "btn",
             disabled: S.editing === slug,
             onclick: () => editInEditor(slug),
@@ -2556,7 +2577,12 @@ async function start() {
   const theme = storageGet(localStorage, "memoryos-theme");
   if (theme) document.documentElement.dataset.theme = theme;
   const match = location.hash.match(/t=([^&]+)/);
-  if (match) {
+  if (CLOUD) {
+    // The session is a cookie this script cannot read. The header only shows the request is ours.
+    S.token = "page";
+    readSignInProblem();
+    await guarded(loadAccount);
+  } else if (match) {
     S.token = decodeURIComponent(match[1]);
     storageSet(sessionStorage, "memoryos-token", S.token);
     history.replaceState(null, "", location.pathname);
@@ -2564,7 +2590,7 @@ async function start() {
     S.token = storageGet(sessionStorage, "memoryos-token") || "";
   }
   render();
-  if (!S.token) return;
+  if (!S.token || (CLOUD && !account)) return;
   await guarded(async () => {
     await Promise.all([loadScopes(), loadHealth()]);
     S.signature = countsSignature();
@@ -2572,8 +2598,9 @@ async function start() {
     await loadTab();
     render();
   });
-  setInterval(() => { if (!document.hidden) refresh(true); }, REFRESH_MS);
-  addEventListener("focus", () => refresh(true));
+  const signedOut = () => CLOUD && !account;
+  setInterval(() => { if (!document.hidden && !signedOut()) refresh(true); }, REFRESH_MS);
+  addEventListener("focus", () => { if (!signedOut()) refresh(true); });
 }
 
 start();

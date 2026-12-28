@@ -821,6 +821,13 @@ fn setup(
 /// two cannot lose a token that was already shown once.
 fn ensure_keys(env: Env<'_>, keys: &dyn KeyMaker) -> Result<String, String> {
     let mut stored = credentials::load(env)?.unwrap_or_default();
+    // Writing here would lose the keys of the login, and with them the way to revoke them.
+    if stored.account.is_some() {
+        return Err(format!(
+            "this computer is logged in to {}. Run `memoryos logout` first",
+            stored.url
+        ));
+    }
     stored.url = keys.url();
 
     let agent_state = ensure_key(env, keys, &AGENT_KEY, &mut stored, |c| &mut c.agent_key)?;

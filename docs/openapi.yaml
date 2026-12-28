@@ -597,6 +597,14 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/PurgeReport" }
         default: { $ref: "#/components/responses/Error" }
+  /v1/device:
+    delete:
+      summary: >-
+        Revoke both keys of the device this key belongs to, as `memoryos logout` does. 404 for a key
+        that `memoryos login` did not create
+      responses:
+        "204": { description: Revoked }
+        default: { $ref: "#/components/responses/Error" }
   /v1/insights:
     get:
       summary: List insights in the given scopes, newest first (SPEC section 8, Insights)

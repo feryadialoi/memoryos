@@ -111,3 +111,11 @@ Graph links (ADR 0009, specs/graph-links.md):
 - Migrations add `fact_mentions` and `entities.linked`. Additive, no backfill: `memoryos graph repair`
   links the facts stored before it. Roll back by dropping both.
 - `GraphNeighborhood` gains `mentions`, left out when empty.
+
+Accounts (ADR 0010, specs/accounts.md):
+
+- `MemoryStore` is unchanged. `Store` gains `export_tenant`, and `memoryos-store` exports
+  `delete_tenant` and `TENANT_TABLES`.
+- Postgres migration 0008 adds five tables and three nullable columns on `api_keys`, and lets the owner
+  of `audit_events` pass its row-level security. Rollback is in the runbook.
+- `DELETE /v1/device` added. `credentials.json` gains the optional `account` and `previous`.

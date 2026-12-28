@@ -162,6 +162,21 @@ docker compose -f deploy/docker-compose.sqlite.yml up -d --build
 SQLite uses one writer connection, FTS5 and exact sqlite-vec cosine scans. It is intended for a
 single server process, not a multi-instance or HNSW-scale deployment.
 
+### One memory on every computer
+
+A MemoryOS server can have accounts: people sign in with Google, and each gets a private memory. To
+connect a computer to such a server:
+
+```bash
+memoryos login https://memory.example                    # opens the browser; you approve there
+memoryos login https://memory.example --agent codex      # also adds the hooks and MCP to an agent
+memoryos logout                                          # returns to the connection used before
+```
+
+Without an address, `memoryos login` uses `https://memoryos.feryadi.dev`. Open the server's address in
+a browser to see your memory, the computers and browsers that are connected, a download of everything,
+and a way to delete the account. Setting up such a server is in the [runbook](docs/runbook.md#accounts).
+
 ### With a Claude Agent SDK harness
 
 A custom harness built on the Claude Agent SDK runs the same engine as Claude Code, so it uses
