@@ -17,12 +17,18 @@
   --ds-solid: light-dark(#0071e3, #0a7cf0);
   --ds-solid-fg: #ffffff;
   --ds-bg: light-dark(#ffffff, #000000);
-  --ds-panel: light-dark(#ffffff, #161617);
-  --ds-card: light-dark(#f5f5f7, #1d1d1f);
-  --ds-raised: light-dark(#ececf0, #2a2a2d);
-  --ds-raised-hover: light-dark(#dfdfe5, #38383c);
-  --ds-line: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.13));
-  --ds-line-strong: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.25));
+  --ds-panel: light-dark(#ffffff, #101016);
+  --ds-card: light-dark(#f4f5fc, #1b1c28);
+  --ds-raised: light-dark(#eaecfa, #272939);
+  --ds-raised-hover: light-dark(#dde1f7, #35384d);
+  --ds-line: light-dark(rgb(60 75 200 / 0.14), rgb(150 165 255 / 0.17));
+  --ds-line-strong: light-dark(rgb(60 75 200 / 0.26), rgb(150 165 255 / 0.32));
+  /* What floats: a tint that fades from the top, a thin line and a soft glow, all of one color. */
+  --tint: light-dark(#4f63f5, #7485ff);
+  --float-line: color-mix(in srgb, var(--tint) 34%, transparent);
+  --float-tint: linear-gradient(to bottom, light-dark(rgb(79 99 245 / 0.11), rgb(116 133 255 / 0.11)), transparent 260px);
+  --float-glow: 0 10px 40px color-mix(in srgb, var(--tint) 8%, transparent);
+  --float-glow-front: 0 14px 56px color-mix(in srgb, var(--tint) 16%, transparent);
   --ds-fg: light-dark(#1d1d1f, #f5f5f7);
   --ds-muted: light-dark(#424245, #c7c7cc);
   --ds-subtle: light-dark(#6e6e73, #a1a1a6);
@@ -40,10 +46,8 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
 #sky.pointing { cursor: pointer; }
 #sky.held { cursor: grabbing; }
 #sky-keys button { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.glass {
-  background: light-dark(rgb(255 255 255 / 0.92), rgb(22 22 23 / 0.9)); border: 1px solid var(--ds-line);
-  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
-}
+.glass, .dialog, .sign-in-card, .toast:not(.bad) { border: 1px solid var(--float-line); box-shadow: var(--float-glow); background: var(--float-tint) var(--ds-panel); }
+.glass { background-color: light-dark(rgb(255 255 255 / 0.93), rgb(16 16 22 / 0.92)); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 .top { position: absolute; inset: 18px 20px auto 24px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px 24px; pointer-events: none; }
 .top button { pointer-events: auto; }
 #space { min-width: 0; }
@@ -55,6 +59,8 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
 #tools .ds-count.attention { background: var(--ds-warn); color: var(--ds-bg); font-weight: 600; }
 #notice { position: absolute; left: 50%; top: 84px; width: min(560px, calc(100vw - 32px)); translate: -50% 0; }
 #notice:empty { display: none; }
+.arriving { text-align: center; color: var(--ds-muted); animation: arriving 0.3s 0.6s backwards; }
+@keyframes arriving { from { opacity: 0; } }
 .welcome { margin-top: 12vh; text-align: center; color: var(--ds-muted); }
 .welcome h2 { margin-bottom: 6px; font-size: 22px; font-weight: 600; color: var(--ds-fg); }
 #tip { position: fixed; z-index: 9000; max-width: min(320px, calc(100vw - 24px)); padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; pointer-events: none; }
@@ -79,7 +85,7 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
   animation: window-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 .window:focus { outline: none; }
-.window[data-front] { box-shadow: var(--ds-shadow); border-color: var(--ds-line-strong); }
+.window[data-front] { box-shadow: var(--float-glow-front); border-color: color-mix(in srgb, var(--tint) 55%, transparent); }
 @keyframes window-in { from { opacity: 0; transform: translateY(12px) scale(0.96); } }
 .window-head { display: flex; flex: none; align-items: flex-start; gap: 10px; padding: 16px 12px 12px 20px; cursor: move; touch-action: none; }
 .window-title { flex: 1; min-width: 0; }
@@ -193,16 +199,16 @@ button.chain-item:hover { background: var(--ds-raised); }
 .md .md-error { margin-top: 6px; font-size: 12.5px; color: var(--ds-bad); }
 
 /* Dialogs: the native <dialog> shown with showModal() */
-.dialog { width: min(440px, calc(100vw - 32px)); margin: auto; padding: 22px; color: var(--ds-fg); background: var(--ds-panel); border: 1px solid var(--ds-line-strong); border-radius: 20px; box-shadow: var(--ds-shadow); }
-.dialog::backdrop { background: rgb(2 6 8 / 0.55); }
+.dialog { width: min(440px, calc(100vw - 32px)); margin: auto; padding: 22px; color: var(--ds-fg); border-radius: 20px; }
+.dialog::backdrop { background: light-dark(rgb(50 60 130 / 0.24), rgb(4 5 14 / 0.62)); }
 .dialog-title { font-size: 18px; font-weight: 600; }
 .dialog-intro { margin-top: 6px; font-size: 13.5px; color: var(--ds-muted); }
 .dialog-field { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
 .dialog-error { min-height: 20px; margin-top: 12px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 #toasts { position: fixed; left: 50%; bottom: 150px; z-index: 9500; display: flex; flex-direction: column; gap: 8px; width: max-content; max-width: 90vw; translate: -50% 0; }
-.toast { padding: 10px 16px; border-radius: 14px; background: var(--ds-fg); color: var(--ds-bg); box-shadow: var(--ds-shadow); font-size: 13.5px; }
-.toast.bad { background: var(--ds-bad-solid); color: #fff; }
+.toast { padding: 10px 16px; border-radius: 14px; font-size: 13.5px; }
+.toast.bad { background: var(--ds-bad-solid); color: #fff; box-shadow: var(--ds-shadow); }
 
 /* Sign-in, the page that connects a computer, and the account */
 .sign-in { display: grid; place-items: center; min-height: 100dvh; padding: 24px 16px; }

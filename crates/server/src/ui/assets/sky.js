@@ -367,7 +367,8 @@ function createSky({ canvas, keys, tip, on }) {
       ages: [[74, 186, 255], [0, 122, 255], [98, 84, 245], [185, 70, 235], [255, 60, 145]], ended: [212, 214, 222],
     },
   };
-  const DOT = [[0, 1], [0.31, 1], [0.37, 0], [1, 0]]; // Crisp: a soft edge reads as dirt on a light page.
+  const DOT = [[0, 1], [0.31, 1], [0.37, 0], [1, 0]]; // Crisp, for the gray points: a soft gray edge reads as dirt.
+  const LIT = (glow) => [[0, 1], [0.31, 1], [0.36, glow], [0.5, glow * 0.4], [0.72, 0], [1, 0]]; // The same point with a little light around it. It stays narrow, since the light of close points adds up.
   const GLOW = [[0, 1], [0.16, 0.95], [0.26, 0.32], [0.55, 0.08], [1, 0]];
   const mix = (from, into, share) => from.map((value, k) => value + (into[k] - value) * share);
 
@@ -392,7 +393,7 @@ function createSky({ canvas, keys, tip, on }) {
     const steps = color.ages.length - 1;
     dots = Array.from({ length: 24 }, (_, i) => {
       const at = Math.min((i / 23) * steps, steps - 0.001);
-      return dot(mix(color.ages[Math.floor(at)], color.ages[Math.floor(at) + 1], at % 1), DOT);
+      return dot(mix(color.ages[Math.floor(at)], color.ages[Math.floor(at) + 1], at % 1), LIT(isDark ? 0.15 : 0.12));
     });
     endedDot = dot(color.ended, DOT);
     newDot = dot(color.ages[steps], GLOW);
