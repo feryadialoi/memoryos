@@ -11,20 +11,27 @@
 }
 
 :root {
-  --ds-accent: light-dark(#2f4fd0, #0f766e);
-  --ds-solid: light-dark(#2f4fd0, #0f766e);
-  --ds-accent-text: light-dark(#2a46b8, #5eead4);
-  --ds-bg: light-dark(#f8f9fc, #04070a);
-  --ds-panel: light-dark(#ffffff, #0b1114);
-  --ds-card: light-dark(#f1f3f9, #141d20);
-  --ds-raised: light-dark(#e6e9f3, #1d292c);
-  --ds-raised-hover: light-dark(#d9deec, #29383b);
-  --ds-line: light-dark(rgb(20 30 80 / 0.12), rgb(150 220 215 / 0.13));
-  --ds-fg: light-dark(#0f1428, #eef7f5);
-  --ds-muted: light-dark(#434a62, #b3c3c1);
-  --ds-subtle: light-dark(#555c74, #91a3a1);
+  /* Neutral on both pages, one accent. The sky takes the same values from LOOKS in sky.js. */
+  --ds-accent: light-dark(#3e5aa8, #5f7ac0);
+  --ds-accent-text: light-dark(#3a5296, #adbfec);
+  --ds-solid: light-dark(#222226, #ececef);
+  --ds-solid-fg: light-dark(#ffffff, #17171a);
+  --ds-bg: light-dark(#fafafa, #0c0c0e);
+  --ds-panel: light-dark(#ffffff, #141416);
+  --ds-card: light-dark(#f4f4f5, #1a1a1d);
+  --ds-raised: light-dark(#ebebed, #232327);
+  --ds-raised-hover: light-dark(#dfdfe3, #303035);
+  --ds-line: light-dark(rgb(20 20 28 / 0.1), rgb(255 255 255 / 0.09));
+  --ds-line-strong: light-dark(rgb(20 20 28 / 0.2), rgb(255 255 255 / 0.18));
+  --ds-fg: light-dark(#19191c, #f1f1f3);
+  --ds-muted: light-dark(#4b4b53, #bdbdc5);
+  --ds-subtle: light-dark(#62626b, #9c9ca6);
 }
 [hidden] { display: none !important; }
+.ds-btn-primary { background: var(--ds-solid); color: var(--ds-solid-fg); }
+.ds-btn-primary:hover { background: color-mix(in srgb, var(--ds-solid) 86%, var(--ds-bg)); }
+.ds-switch[aria-checked="true"] { background: var(--ds-solid); }
+.ds-switch[aria-checked="true"]::after { background: var(--ds-solid-fg); }
 code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raised); border-radius: 5px; }
 
 /* The sky and what floats on it */
@@ -34,7 +41,7 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
 #sky.held { cursor: grabbing; }
 #sky-keys button { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .glass {
-  background: light-dark(rgb(255 255 255 / 0.92), rgb(11 17 20 / 0.88)); border: 1px solid var(--ds-line);
+  background: light-dark(rgb(255 255 255 / 0.92), rgb(20 20 22 / 0.9)); border: 1px solid var(--ds-line);
   -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
 }
 .top { position: absolute; inset: 18px 20px auto 24px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px 24px; pointer-events: none; }
@@ -59,7 +66,7 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
 .dock-row { display: flex; align-items: center; gap: 12px; padding: 6px 6px 2px; }
 .dock-row > * { flex: none; }
 .dock-row .play { min-width: 104px; justify-content: center; }
-#day { flex: 1 1 60px; min-width: 60px; accent-color: var(--ds-accent-text); }
+#day { flex: 1 1 60px; min-width: 60px; accent-color: var(--ds-solid); }
 .dock-row output { min-width: 92px; font-size: 13px; color: var(--ds-muted); text-align: right; font-variant-numeric: tabular-nums; }
 #offers { padding-bottom: 6px; border-bottom: 1px solid var(--ds-line); }
 #offers .row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
@@ -130,7 +137,7 @@ button.chain-item:hover { background: var(--ds-raised); }
 .row.space .meta { margin: 0; white-space: nowrap; }
 .new-space { margin-top: 8px; }
 .switch-line, .slider-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 36px; font-size: 13.5px; }
-.slider-line input { flex: none; width: 130px; accent-color: var(--ds-accent-text); }
+.slider-line input { flex: none; width: 130px; accent-color: var(--ds-solid); }
 
 /* Insights */
 .change { color: var(--ds-warn); }
@@ -204,7 +211,7 @@ button.chain-item:hover { background: var(--ds-raised); }
 .sign-in-card p { margin-top: 10px; color: var(--ds-muted); }
 .sign-in-card form { display: flex; justify-content: center; gap: 8px; margin-top: 22px; }
 .sign-in-card .help { font-size: 13px; color: var(--ds-subtle); }
-.sign-in-mark { width: 48px; height: 48px; margin-bottom: 14px; background: var(--ds-accent); border-radius: 13.5px; }
+.sign-in-mark { width: 48px; height: 48px; margin-bottom: 14px; }
 .sign-in-button { width: 100%; justify-content: center; margin-top: 22px; }
 .sign-in-card .sign-in-problem { padding: 10px 14px; border-radius: 12px; font-size: 13px; color: var(--ds-bad); background: color-mix(in srgb, var(--ds-bad) 12%, transparent); }
 .sign-in-card .sign-in-invite { padding: 10px 14px; border-radius: 12px; font-size: 13px; color: var(--ds-accent-text); background: color-mix(in srgb, var(--ds-accent-text) 12%, transparent); }

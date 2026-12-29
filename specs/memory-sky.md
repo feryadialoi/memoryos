@@ -11,10 +11,11 @@ in windows over them that a person can move, resize and compare.
 ## Requirements
 
 - R-001: The page draws each fact of the open space as one point, at most the newest 5,000, and says
-  so when there are more. A brighter point is a newer fact; a replaced or ended fact is gray.
+  so when there are more. A point stands out more the newer its fact is, and the newest have the accent
+  color; a replaced or ended fact is faint. Dark and light are one design with its values turned over.
   - AC-001: Given a space with 40 facts, when the page opens, then 40 points are drawn.
-- R-002: The same points take three forms: by thing (a cluster per person or thing), by time (left to
-  right, oldest to newest) and by link (a ring of things with lines across it). Changing the form moves
+- R-002: The same points take three forms: by thing (a cluster per person or thing, its
+  facts in circles around an open middle, the newest inside), by time (left to right, oldest to newest) and by link (a ring of things with lines across it). Changing the form moves
   the points; it never reloads the page.
   - AC-002: Given any form, when another one is chosen, then the points move there and open windows,
     their text and their scroll position stay.
