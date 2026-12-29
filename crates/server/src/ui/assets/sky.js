@@ -177,19 +177,19 @@ function createSky({ canvas, keys, tip, on }) {
     wake();
   }
 
-  // The facts of a thing stand in rows over its name and read like a paragraph, the newest first.
-  // `r` is half the width of the rows and `low` half their height.
-  function rows(group) {
-    const count = group.points.length;
-    const step = 9;
-    const wide = count <= 6 ? Math.max(count, 1) : Math.ceil(Math.sqrt(count * 3));
-    const high = Math.ceil(count / wide) || 1;
+  // The facts of a thing lie loosely around its middle, the newest closest to it. Each has its own share
+  // of the room, moved by chance, so they look scattered and still do not lie on each other.
+  // `r` is half the width of the cluster and `low` half its height.
+  function scatter(group) {
+    group.r = group.low = 5;
     group.points.forEach((point, i) => {
-      point.ox = ((i % wide) - (wide - 1) / 2) * step;
-      point.oy = (Math.floor(i / wide) - (high - 1) / 2) * step;
+      const angle = i * GOLDEN + (point.a - 0.5) * 1.2;
+      const out = 6.6 * Math.sqrt(i + 0.4) * (1 + (point.b - 0.5) * 0.4);
+      point.ox = Math.cos(angle) * out * 1.2;
+      point.oy = Math.sin(angle) * out * 0.85;
+      group.r = Math.max(group.r, Math.abs(point.ox) + 5);
+      group.low = Math.max(group.low, Math.abs(point.oy) + 5);
     });
-    group.r = ((wide - 1) * step) / 2 + 5;
-    group.low = ((high - 1) * step) / 2 + 5;
   }
 
   function clusters(before) {
@@ -198,7 +198,7 @@ function createSky({ canvas, keys, tip, on }) {
     const wide = free().w / free().h;
     const stretch = Math.sqrt(Math.max(0.4, Math.min(wide, 1.9)));
     groups.forEach((group, i) => {
-      rows(group);
+      scatter(group);
       // The room it needs, with its name below.
       const [halfWide, halfHigh] = [Math.max(group.r, Math.min(group.name.length, 24) * 4) + 9, group.low + 23];
       const old = before.get(group.key);
@@ -354,16 +354,17 @@ function createSky({ canvas, keys, tip, on }) {
 
   // ---- Colors ----------------------------------------------------------------------------------
 
-  // One look for both pages: one family of blue, and a point stands out more the newer its fact is.
+  // One look for both pages: clear colors on white or black, from sky blue for an old fact over blue and
+  // violet to pink for the newest.
   // The light page is the dark one turned over, so only these values differ and never how it is drawn.
   const LOOKS = {
     dark: {
-      page: "#0a0c12", text: "#eef1f8", quiet: "#98a1b5", veil: "rgba(10, 12, 18, 0.88)", line: "#6f86c4",
-      old: [66, 86, 142], now: [100, 140, 236], fresh: [182, 208, 255], ended: [44, 52, 76],
+      page: "#000000", text: "#f5f5f7", quiet: "#a1a1a6", veil: "rgba(0, 0, 0, 0.85)", line: "#7d8cff",
+      ages: [[64, 176, 255], [41, 128, 255], [125, 100, 255], [205, 90, 250], [255, 85, 165]], ended: [70, 72, 84],
     },
     light: {
-      page: "#f7f8fa", text: "#1c2333", quiet: "#5d6679", veil: "rgba(247, 248, 250, 0.94)", line: "#9aa9c9",
-      old: [194, 206, 230], now: [146, 168, 216], fresh: [92, 124, 200], ended: [225, 230, 239],
+      page: "#ffffff", text: "#1d1d1f", quiet: "#6e6e73", veil: "rgba(255, 255, 255, 0.92)", line: "#8a96f0",
+      ages: [[74, 186, 255], [0, 122, 255], [98, 84, 245], [185, 70, 235], [255, 60, 145]], ended: [212, 214, 222],
     },
   };
   const DOT = [[0, 1], [0.31, 1], [0.37, 0], [1, 0]]; // Crisp: a soft edge reads as dirt on a light page.
@@ -388,9 +389,13 @@ function createSky({ canvas, keys, tip, on }) {
 
   function setTheme(isDark) {
     color = { ...LOOKS[isDark ? "dark" : "light"], font: getComputedStyle(document.documentElement).getPropertyValue("--ds-font").trim() || "system-ui" };
-    dots = Array.from({ length: 16 }, (_, i) => dot(i < 11 ? mix(color.old, color.now, i / 10) : mix(color.now, color.fresh, Math.min((i - 10) / 3, 1)), DOT));
+    const steps = color.ages.length - 1;
+    dots = Array.from({ length: 24 }, (_, i) => {
+      const at = Math.min((i / 23) * steps, steps - 0.001);
+      return dot(mix(color.ages[Math.floor(at)], color.ages[Math.floor(at) + 1], at % 1), DOT);
+    });
     endedDot = dot(color.ended, DOT);
-    newDot = dot(color.fresh, GLOW);
+    newDot = dot(color.ages[steps], GLOW);
     wake();
   }
 
@@ -473,7 +478,7 @@ function createSky({ canvas, keys, tip, on }) {
       if (!mine && (focus || hits || !strong)) continue;
       const mx = mode === "link" ? ox + (a.sx + b.sx - 2 * ox) * 0.12 : (a.sx + b.sx) / 2 + (b.sy - a.sy) * 0.16;
       const my = mode === "link" ? oy + (a.sy + b.sy - 2 * oy) * 0.12 : (a.sy + b.sy) / 2 - (b.sx - a.sx) * 0.16;
-      // By thing a line stops at the rows and does not run through them.
+      // By thing a line stops at the cluster and does not run through it.
       const edge = (group) => {
         const part = mode === "thing" ? Math.min(((group.r + 3) * group.scale) / Math.abs(mx - group.sx || 1), ((group.low + 3) * group.scale) / Math.abs(my - group.sy || 1), 1) : 0;
         return [group.sx + (mx - group.sx) * part, group.sy + (my - group.sy) * part];
@@ -515,11 +520,12 @@ function createSky({ canvas, keys, tip, on }) {
       } else if (!point.off && mode === "time") {
         x = point.ox; y = point.oy + Math.sin(now / 1700 + point.ox / 90) * 5 * drift; z = point.oz;
       } else if (!point.off) {
-        // The rows always face the reader, however the sky is turned. A slow wave runs through them.
-        const down = point.oy + Math.sin(now / 1500 + point.ox / 45 + group.x / 90) * 1.3 * drift;
-        x = group.x + point.ox * cosYaw + down * sinPitch * sinYaw;
+        // A cluster always faces the reader, however the sky is turned. Every point floats on its own.
+        const right = point.ox + Math.sin(now / (1500 + point.b * 1300) + point.a * 6.283) * 2.2 * drift;
+        const down = point.oy + Math.cos(now / (1500 + point.a * 1300) + point.b * 6.283) * 2.2 * drift;
+        x = group.x + right * cosYaw + down * sinPitch * sinYaw;
         y = group.y + down * cosPitch;
-        z = group.z + point.ox * sinYaw - down * sinPitch * cosYaw;
+        z = group.z + right * sinYaw - down * sinPitch * cosYaw;
       }
       const pace = calm.matches ? 1 : 1 - Math.exp(-dt * point.pace);
       const [dx, dy, dz] = [(x - point.x) * pace, (y - point.y) * pace, (z - point.z) * pace];
@@ -543,9 +549,9 @@ function createSky({ canvas, keys, tip, on }) {
 
       const [sx, sy, scale] = project(point.x, point.y, point.z);
       point.sx = sx; point.sy = sy;
-      const size = (ended ? 12 : 14 + point.fresh * 9) * Math.min(Math.pow(scale, 0.72), 3.2) * settings.pointSize * 1.1 * (rank !== undefined ? 1.35 : 1) * (point.id === picked ? 1.9 : 1);
+      const size = (ended ? 12 : 14 + point.fresh * 9) * Math.min(Math.pow(scale, 0.72), 3.2) * settings.pointSize * 1.35 * (rank !== undefined ? 1.35 : 1) * (point.id === picked ? 1.9 : 1);
       ctx.globalAlpha = point.id === picked ? 1 : point.alpha;
-      ctx.drawImage(ended ? endedDot : dots[Math.round(point.fresh * 15)], sx - size / 2, sy - size / 2, size, size);
+      ctx.drawImage(ended ? endedDot : dots[Math.round(Math.sqrt(point.fresh) * 23)], sx - size / 2, sy - size / 2, size, size);
       if (point.flash > 0.03) {
         const glow = size * (1 + point.flash * 1.9);
         ctx.globalAlpha = Math.min(point.flash, 1) * 0.75;
@@ -658,8 +664,8 @@ function createSky({ canvas, keys, tip, on }) {
     for (const group of groups) {
       const distance = Math.hypot(group.sx - x, group.sy - y);
       const onName = Math.abs(group.sx - x) < (group.nameWidth || 60) / 2 && group.named && Math.abs(y - group.nameY) < 11;
-      const onRows = Math.abs(group.sx - x) < group.r * group.scale + 6 && Math.abs(group.sy - y) < group.low * group.scale + 6;
-      if ((onRows || onName) && distance < nearest) { nearest = distance; best = group; }
+      const onPoints = Math.abs(group.sx - x) < group.r * group.scale + 6 && Math.abs(group.sy - y) < group.low * group.scale + 6;
+      if ((onPoints || onName) && distance < nearest) { nearest = distance; best = group; }
     }
     return best;
   }

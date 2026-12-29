@@ -11,21 +11,21 @@
 }
 
 :root {
-  /* One family of blue on both pages. The sky takes the same values from LOOKS in sky.js. */
-  --ds-accent: light-dark(#5373bd, #5a7bd0);
-  --ds-accent-text: light-dark(#4562a8, #a3bdfb);
-  --ds-solid: light-dark(#5373bd, #8dacf5);
-  --ds-solid-fg: light-dark(#ffffff, #0d1322);
-  --ds-bg: light-dark(#f7f8fa, #0a0c12);
-  --ds-panel: light-dark(#ffffff, #11141d);
-  --ds-card: light-dark(#f2f4f8, #171b27);
-  --ds-raised: light-dark(#e8ebf2, #1f2534);
-  --ds-raised-hover: light-dark(#dbe0ea, #2b3347);
-  --ds-line: light-dark(rgb(36 52 96 / 0.11), rgb(160 185 255 / 0.12));
-  --ds-line-strong: light-dark(rgb(36 52 96 / 0.22), rgb(160 185 255 / 0.24));
-  --ds-fg: light-dark(#1c2333, #eef1f8);
-  --ds-muted: light-dark(#465066, #b7bfd0);
-  --ds-subtle: light-dark(#5d6679, #98a1b5);
+  /* White or black with a clear blue. The sky takes its page and text colors from LOOKS in sky.js. */
+  --ds-accent: #0071e3;
+  --ds-accent-text: light-dark(#0066cc, #4da3ff);
+  --ds-solid: light-dark(#0071e3, #0a7cf0);
+  --ds-solid-fg: #ffffff;
+  --ds-bg: light-dark(#ffffff, #000000);
+  --ds-panel: light-dark(#ffffff, #161617);
+  --ds-card: light-dark(#f5f5f7, #1d1d1f);
+  --ds-raised: light-dark(#ececf0, #2a2a2d);
+  --ds-raised-hover: light-dark(#dfdfe5, #38383c);
+  --ds-line: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.13));
+  --ds-line-strong: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.25));
+  --ds-fg: light-dark(#1d1d1f, #f5f5f7);
+  --ds-muted: light-dark(#424245, #c7c7cc);
+  --ds-subtle: light-dark(#6e6e73, #a1a1a6);
 }
 [hidden] { display: none !important; }
 .ds-btn-primary { background: var(--ds-solid); color: var(--ds-solid-fg); }
@@ -41,7 +41,7 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
 #sky.held { cursor: grabbing; }
 #sky-keys button { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .glass {
-  background: light-dark(rgb(255 255 255 / 0.92), rgb(17 20 29 / 0.92)); border: 1px solid var(--ds-line);
+  background: light-dark(rgb(255 255 255 / 0.92), rgb(22 22 23 / 0.9)); border: 1px solid var(--ds-line);
   -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
 }
 .top { position: absolute; inset: 18px 20px auto 24px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px 24px; pointer-events: none; }
