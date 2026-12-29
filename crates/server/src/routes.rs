@@ -32,7 +32,7 @@ use crate::service::{
     CandidatesRequest, InsightWriteRequest, PageWriteRequest, PutBlockRequest, ReflectBatchRequest,
     ReflectDeclineRequest,
 };
-use crate::web;
+use crate::{standalone, web};
 
 const READY_DATABASE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -170,6 +170,9 @@ pub fn router(state: &AppState) -> Router<AppState> {
     if let Some(accounts) = &state.accounts {
         let served = open.clone().merge(protected.clone());
         open = open.merge(web::router(state, accounts.clone(), served));
+    } else if let Some(local) = &state.standalone {
+        let served = open.clone().merge(protected.clone());
+        open = open.merge(standalone::router(state, local.clone(), served));
     }
     let protected = protected.route_layer(axum::middleware::from_fn_with_state(
         state.clone(),

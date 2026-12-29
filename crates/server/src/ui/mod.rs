@@ -114,6 +114,15 @@ pub(crate) fn cloud_index() -> String {
     INDEX_HTML.replacen("<html lang=\"en\">", "<html lang=\"en\" data-cloud>", 1)
 }
 
+/// The page for standalone mode. `app.js` reads the mark and needs neither a token nor a sign-in.
+pub(crate) fn standalone_index() -> String {
+    INDEX_HTML.replacen(
+        "<html lang=\"en\">",
+        "<html lang=\"en\" data-standalone>",
+        1,
+    )
+}
+
 /// The page and its files, around the given `index.html`.
 pub(crate) fn assets<S: Clone + Send + Sync + 'static>(index: String) -> Router<S> {
     const JS: &str = "text/javascript; charset=utf-8";

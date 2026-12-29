@@ -4,6 +4,10 @@
 // marks <html> with data-cloud. app.js calls into this file, and this file uses its helpers.
 
 const CLOUD = document.documentElement.hasAttribute("data-cloud");
+// Served by the local server itself, with nothing to sign in to (specs/standalone.md).
+const STANDALONE = document.documentElement.hasAttribute("data-standalone");
+// Only `memoryos ui` runs where the person's editor is.
+const HAS_EDITOR = !CLOUD && !STANDALONE;
 
 const SIGN_IN_PROBLEMS = {
   closed: "Sign-up is closed right now. Your Google account has no MemoryOS account yet.",

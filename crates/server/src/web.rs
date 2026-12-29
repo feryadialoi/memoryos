@@ -93,7 +93,7 @@ pub fn router(state: &AppState, web: Web, served: Router<AppState>) -> Router<Ap
 }
 
 #[derive(Clone)]
-struct MemoryRoutes(Router);
+pub(crate) struct MemoryRoutes(pub(crate) Router);
 
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
@@ -171,7 +171,7 @@ async fn limit_sign_ins(
     Ok(next.run(request).await)
 }
 
-async fn require_page_header(request: Request, next: Next) -> ApiResult<Response> {
+pub(crate) async fn require_page_header(request: Request, next: Next) -> ApiResult<Response> {
     if !request
         .headers()
         .contains_key(HeaderName::from_static(ui::TOKEN_HEADER))
@@ -185,8 +185,18 @@ async fn require_page_header(request: Request, next: Next) -> ApiResult<Response
 
 async fn memory_request(
     State(state): State<AppState>,
-    Extension(MemoryRoutes(routes)): Extension<MemoryRoutes>,
+    Extension(routes): Extension<MemoryRoutes>,
     Extension(signed_in): Extension<SignedIn>,
+    request: Request,
+) -> ApiResult<Response> {
+    let caller = with_memberships(&state, Caller::signed_in(&signed_in)).await?;
+    pass_to_memory(routes, caller, request).await
+}
+
+/// Answers a request of the page for `caller`, when it is one the page may make.
+pub(crate) async fn pass_to_memory(
+    MemoryRoutes(routes): MemoryRoutes,
+    caller: Caller,
     request: Request,
 ) -> ApiResult<Response> {
     let (mut parts, body) = request.into_parts();
@@ -203,7 +213,6 @@ async fn memory_request(
         .map_err(|_| ApiError::invalid_input("malformed address"))?;
     // The outer route's path parameters would otherwise be read as the inner route's.
     parts.extensions.clear();
-    let caller = with_memberships(&state, Caller::signed_in(&signed_in)).await?;
     parts.extensions.insert(caller);
     match routes.oneshot(Request::from_parts(parts, body)).await {
         Ok(response) => Ok(response),

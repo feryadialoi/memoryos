@@ -23,6 +23,7 @@ mod page;
 mod reflect;
 pub mod settings;
 mod setup;
+mod standalone;
 mod stats;
 mod turns;
 
@@ -39,6 +40,7 @@ pub use page::PageCommand;
 pub use reflect::{ReflectArgs, Schedule};
 pub use setup::Reranker;
 pub use setup::LOCAL_TENANT;
+pub use standalone::is_loopback_bind;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -104,6 +106,16 @@ pub enum Command {
         /// Forget the keys here even when the server cannot be told to revoke them.
         #[arg(long)]
         force: bool,
+    },
+    /// Use the memory on this computer, with nothing to sign in to: starts the local server, connects
+    /// the agents here to it and opens its page. A login is kept for `--off`.
+    Standalone {
+        /// Turn it off, and return to the connection used before without signing in again.
+        #[arg(long)]
+        off: bool,
+        /// Print the address without opening a browser.
+        #[arg(long, conflicts_with = "off")]
+        no_open: bool,
     },
     /// Start MemoryOS in Docker and connect an agent to it. Safe to run again.
     Setup(SetupArgs),
@@ -302,6 +314,7 @@ pub fn run(command: Command) -> Result<(), String> {
             no_open,
         } => login::login(url.as_deref(), agent, !no_open),
         Command::Logout { force } => login::logout(force),
+        Command::Standalone { off, no_open } => standalone::run(off, !no_open),
         Command::Setup(args) => setup::run(&args),
         Command::Uninstall(args) => setup::run_uninstall_all(&args),
         Command::Mcp => mcp::run(),

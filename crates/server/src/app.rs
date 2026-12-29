@@ -24,6 +24,7 @@ use crate::limits::PersonLimits;
 use crate::rate_limit::{AddressLimiter, FailedAuthLimiter, RateLimiter, SIGN_IN};
 use crate::readiness::{warm_up, warm_up_embedder, ModelReadiness, WarmUpTiming};
 use crate::service::Services;
+use crate::standalone::Standalone;
 use crate::telemetry::Metrics;
 use crate::web::Web;
 
@@ -49,6 +50,8 @@ pub struct AppState {
     pub(crate) request_timeout: Duration,
     /// `None` when this server has no accounts and no browser page.
     pub(crate) accounts: Option<Web>,
+    /// Set in standalone mode: the browser page without a sign-in.
+    pub(crate) standalone: Option<Standalone>,
 }
 
 /// The local reranker, unless the configuration turns it off. A test embedder build that uses the
@@ -154,6 +157,13 @@ pub async fn serve(
         None => None,
     };
 
+    let standalone = match config.standalone {
+        true => Some(Standalone::new(listener.local_addr().map_err(|e| {
+            format!("cannot read the address of the server: {e}")
+        })?)),
+        false => None,
+    };
+
     let state = AppState {
         services: Arc::new(services),
         metrics,
@@ -166,6 +176,7 @@ pub async fn serve(
         reranker_model,
         request_timeout: config.request_timeout,
         accounts,
+        standalone,
     };
 
     tracing::info!("server started");

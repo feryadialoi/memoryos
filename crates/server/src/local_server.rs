@@ -70,7 +70,10 @@ fn start_and_wait(bind: &str, address: SocketAddr) -> Result<(), String> {
     let started = Instant::now();
     let mut reported = started;
     loop {
-        if let Ok(Some(status)) = child.try_wait() {
+        // A service manager such as launchd may have started the server first, so ours found the port
+        // taken. Theirs is as good.
+        let exited = child.try_wait().ok().flatten();
+        if let Some(status) = exited.filter(|_| !is_served(address.port())) {
             return Err(format!(
                 "the server exited ({status}), see {}",
                 log.display()
@@ -123,6 +126,13 @@ fn stop_port(port: u16) -> Result<bool, String> {
         }
     }
     Ok(!pids.is_empty())
+}
+
+/// Whether a `memoryos serve` listens on `port`.
+fn is_served(port: u16) -> bool {
+    let pids = listeners(port).unwrap_or_default();
+    pids.iter()
+        .any(|pid| command_of(pid).is_ok_and(|command| is_memoryos_serve(&command)))
 }
 
 fn listeners(port: u16) -> Result<Vec<String>, String> {
