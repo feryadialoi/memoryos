@@ -11,20 +11,32 @@
 }
 
 :root {
-  --ds-accent: #0f766e;
-  --ds-solid: #0f766e;
-  --ds-accent-text: light-dark(#0b5e58, #5eead4);
-  --ds-bg: light-dark(#f6f8f8, #04070a);
-  --ds-panel: light-dark(#ffffff, #0b1114);
-  --ds-card: light-dark(#eef2f1, #141d20);
-  --ds-raised: light-dark(#e2e8e6, #1d292c);
-  --ds-raised-hover: light-dark(#d5dedb, #29383b);
-  --ds-line: light-dark(rgb(10 50 40 / 0.12), rgb(150 220 215 / 0.13));
-  --ds-fg: light-dark(#0b1614, #eef7f5);
-  --ds-muted: light-dark(#43504c, #b3c3c1);
-  --ds-subtle: light-dark(#54625d, #91a3a1);
+  /* White or black with a clear blue. The sky takes its page and text colors from LOOKS in sky.js. */
+  --ds-accent: #0071e3;
+  --ds-accent-text: light-dark(#0066cc, #4da3ff);
+  --ds-solid: light-dark(#0071e3, #0a7cf0);
+  --ds-solid-fg: #ffffff;
+  --ds-bg: light-dark(#ffffff, #000000);
+  --ds-panel: light-dark(#ffffff, #101016);
+  --ds-card: light-dark(#f4f5fc, #1b1c28);
+  --ds-raised: light-dark(#eaecfa, #272939);
+  --ds-raised-hover: light-dark(#dde1f7, #35384d);
+  --ds-line: light-dark(rgb(60 75 200 / 0.14), rgb(150 165 255 / 0.17));
+  --ds-line-strong: light-dark(rgb(60 75 200 / 0.26), rgb(150 165 255 / 0.32));
+  /* What floats is flat: the theme color is only in its thin line and, for the window in front, a faint glow. */
+  --tint: light-dark(#4f63f5, #7485ff);
+  --float-line: color-mix(in srgb, var(--tint) 22%, transparent);
+  --float-glow: 0 8px 30px light-dark(rgb(30 36 80 / 0.06), rgb(0 0 0 / 0.4));
+  --float-glow-front: 0 12px 48px color-mix(in srgb, var(--tint) 13%, transparent);
+  --ds-fg: light-dark(#1d1d1f, #f5f5f7);
+  --ds-muted: light-dark(#424245, #c7c7cc);
+  --ds-subtle: light-dark(#6e6e73, #a1a1a6);
 }
 [hidden] { display: none !important; }
+.ds-btn-primary { background: var(--ds-solid); color: var(--ds-solid-fg); }
+.ds-btn-primary:hover { background: color-mix(in srgb, var(--ds-solid) 86%, var(--ds-bg)); }
+.ds-switch[aria-checked="true"] { background: var(--ds-solid); }
+.ds-switch[aria-checked="true"]::after { background: var(--ds-solid-fg); }
 code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raised); border-radius: 5px; }
 
 /* The sky and what floats on it */
@@ -33,10 +45,8 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
 #sky.pointing { cursor: pointer; }
 #sky.held { cursor: grabbing; }
 #sky-keys button { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.glass {
-  background: light-dark(rgb(255 255 255 / 0.92), rgb(11 17 20 / 0.88)); border: 1px solid var(--ds-line);
-  -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px);
-}
+.glass, .dialog, .sign-in-card, .toast:not(.bad) { border: 1px solid var(--float-line); box-shadow: var(--float-glow); background: var(--ds-panel); }
+.glass { background-color: light-dark(rgb(255 255 255 / 0.93), rgb(16 16 22 / 0.92)); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 .top { position: absolute; inset: 18px 20px auto 24px; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px 24px; pointer-events: none; }
 .top button { pointer-events: auto; }
 #space { min-width: 0; }
@@ -48,6 +58,8 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
 #tools .ds-count.attention { background: var(--ds-warn); color: var(--ds-bg); font-weight: 600; }
 #notice { position: absolute; left: 50%; top: 84px; width: min(560px, calc(100vw - 32px)); translate: -50% 0; }
 #notice:empty { display: none; }
+.arriving { text-align: center; color: var(--ds-muted); animation: arriving 0.3s 0.6s backwards; }
+@keyframes arriving { from { opacity: 0; } }
 .welcome { margin-top: 12vh; text-align: center; color: var(--ds-muted); }
 .welcome h2 { margin-bottom: 6px; font-size: 22px; font-weight: 600; color: var(--ds-fg); }
 #tip { position: fixed; z-index: 9000; max-width: min(320px, calc(100vw - 24px)); padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; pointer-events: none; }
@@ -59,7 +71,7 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
 .dock-row { display: flex; align-items: center; gap: 12px; padding: 6px 6px 2px; }
 .dock-row > * { flex: none; }
 .dock-row .play { min-width: 104px; justify-content: center; }
-#day { flex: 1 1 60px; min-width: 60px; accent-color: var(--ds-accent-text); }
+#day { flex: 1 1 60px; min-width: 60px; accent-color: var(--ds-solid); }
 .dock-row output { min-width: 92px; font-size: 13px; color: var(--ds-muted); text-align: right; font-variant-numeric: tabular-nums; }
 #offers { padding-bottom: 6px; border-bottom: 1px solid var(--ds-line); }
 #offers .row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
@@ -72,7 +84,7 @@ code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raise
   animation: window-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1);
 }
 .window:focus { outline: none; }
-.window[data-front] { box-shadow: var(--ds-shadow); border-color: var(--ds-line-strong); }
+.window[data-front] { box-shadow: var(--float-glow-front); border-color: color-mix(in srgb, var(--tint) 42%, transparent); }
 @keyframes window-in { from { opacity: 0; transform: translateY(12px) scale(0.96); } }
 .window-head { display: flex; flex: none; align-items: flex-start; gap: 10px; padding: 16px 12px 12px 20px; cursor: move; touch-action: none; }
 .window-title { flex: 1; min-width: 0; }
@@ -130,7 +142,7 @@ button.chain-item:hover { background: var(--ds-raised); }
 .row.space .meta { margin: 0; white-space: nowrap; }
 .new-space { margin-top: 8px; }
 .switch-line, .slider-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 36px; font-size: 13.5px; }
-.slider-line input { flex: none; width: 130px; accent-color: var(--ds-accent-text); }
+.slider-line input { flex: none; width: 130px; accent-color: var(--ds-solid); }
 
 /* Insights */
 .change { color: var(--ds-warn); }
@@ -186,16 +198,16 @@ button.chain-item:hover { background: var(--ds-raised); }
 .md .md-error { margin-top: 6px; font-size: 12.5px; color: var(--ds-bad); }
 
 /* Dialogs: the native <dialog> shown with showModal() */
-.dialog { width: min(440px, calc(100vw - 32px)); margin: auto; padding: 22px; color: var(--ds-fg); background: var(--ds-panel); border: 1px solid var(--ds-line-strong); border-radius: 20px; box-shadow: var(--ds-shadow); }
-.dialog::backdrop { background: rgb(2 6 8 / 0.55); }
+.dialog { width: min(440px, calc(100vw - 32px)); margin: auto; padding: 22px; color: var(--ds-fg); border-radius: 20px; }
+.dialog::backdrop { background: light-dark(rgb(50 60 130 / 0.24), rgb(4 5 14 / 0.62)); }
 .dialog-title { font-size: 18px; font-weight: 600; }
 .dialog-intro { margin-top: 6px; font-size: 13.5px; color: var(--ds-muted); }
 .dialog-field { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
 .dialog-error { min-height: 20px; margin-top: 12px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 #toasts { position: fixed; left: 50%; bottom: 150px; z-index: 9500; display: flex; flex-direction: column; gap: 8px; width: max-content; max-width: 90vw; translate: -50% 0; }
-.toast { padding: 10px 16px; border-radius: 14px; background: var(--ds-fg); color: var(--ds-bg); box-shadow: var(--ds-shadow); font-size: 13.5px; }
-.toast.bad { background: var(--ds-bad-solid); color: #fff; }
+.toast { padding: 10px 16px; border-radius: 14px; font-size: 13.5px; }
+.toast.bad { background: var(--ds-bad-solid); color: #fff; box-shadow: var(--ds-shadow); }
 
 /* Sign-in, the page that connects a computer, and the account */
 .sign-in { display: grid; place-items: center; min-height: 100dvh; padding: 24px 16px; }

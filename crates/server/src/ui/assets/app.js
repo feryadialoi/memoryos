@@ -325,6 +325,7 @@ async function loadSpace() {
   S.facts = facts;
   S.factsLeft = more;
   S.loaded = scope;
+  S.offline = null;
   sky.setData({ facts, graph, scope, arrive });
 }
 
@@ -332,7 +333,8 @@ function guarded(work, { quiet } = {}) {
   return work().catch(async (error) => {
     if (CLOUD && error.status === 401) showSignIn();
     else if (CLOUD && await leftTeam(error)) return;
-    else if (error.status === 0 || error.code === "server_unreachable" || error.status === 401) {
+    // With no facts on the page yet, any failure stays in view with a way to try again.
+    else if (error.status === 0 || error.code === "server_unreachable" || error.status === 401 || S.loaded !== S.scope) {
       S.offline = error.message;
       drawFrame();
     } else if (!quiet) {
@@ -354,7 +356,7 @@ function selectScope(scope) {
     closeWindow(openWindows.get("spaces"));
   }
   drawFrame();
-  return guarded(async () => { await loadSpace(); S.offline = null; drawFrame(); });
+  return guarded(async () => { await loadSpace(); drawFrame(); });
 }
 
 // After a change made here: the counts, the sky and every open window as they are now.
@@ -596,7 +598,9 @@ function drawFrame() {
     CLOUD && account && page("account", "Account", openAccount)]);
   const healthy = !S.health || S.health.status === "ready";
   const blank = !S.offline && (!summary || (S.loaded === summary.scope && !S.facts.length));
-  drawPart("notice", [S.offline, healthy, blank, summary?.scope], () => [
+  const loading = !S.offline && Boolean(summary) && S.loaded !== summary.scope;
+  drawPart("notice", [S.offline, healthy, blank, loading, summary?.scope], () => [
+    loading && h("p", { class: "arriving", role: "status" }, "Loading the facts"),
     S.offline ? h("div", { class: "ds-alert ds-bad", role: "alert" }, h("div", { class: "ds-alert-main" }, S.offline), h("button", { class: "ds-btn ds-btn-sm", onclick: () => refresh(false) }, "Try again"))
       : !healthy && h("div", { class: "ds-alert ds-warn", role: "status" }, S.health.database === "ok" ? "The search model is still loading. Answers can be less exact for a moment." : "The server cannot reach its database."),
     blank && welcome()]);
