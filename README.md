@@ -53,7 +53,8 @@ It puts `memoryos` in `~/.local/bin` and runs `memoryos setup --local`: SQLite i
 `~/.local/share/memoryos`, the server on `127.0.0.1:6366` with a reranker, two keys, and Claude
 Code's hooks and MCP. In a terminal it asks once which [reranker](#-reranker) to use; Enter keeps the
 default, `bge-reranker-base`. The first start downloads about 760 MB of models. After a reboot, the
-`memoryos mcp` that Claude Code launches starts the server again.
+`memoryos mcp` that Claude Code launches starts the server again. See your memory at
+<http://localhost:6366>, with [nothing to sign in to](#on-one-computer-without-a-login).
 `MEMORYOS_AGENT=opencode`, `pi`, `codex` or `agy` connects another agent, and
 `MEMORYOS_INSTALL_RERANKER=<model or off>` picks the reranker without asking.
 
@@ -161,6 +162,22 @@ docker compose -f deploy/docker-compose.sqlite.yml up -d --build
 
 SQLite uses one writer connection, FTS5 and exact sqlite-vec cosine scans. It is intended for a
 single server process, not a multi-instance or HNSW-scale deployment.
+
+### On one computer, without a login
+
+```bash
+memoryos standalone          # starts the local server, connects your agents to it, opens its page
+memoryos standalone --off    # back to the connection used before, without signing in again
+```
+
+The page is at <http://localhost:6366>. New installs of the one-line installer start this way. If this
+computer was logged in to a server, that login is kept for `--off`. The two memories stay separate:
+what is saved in one does not appear in the other, and `memoryos cloud import` copies the local one to
+an account, one way.
+
+> [!WARNING]
+> Any program on this computer can use that page's address to read your memory and approve facts, also
+> one of another user. Use `--off` on a computer you share. Other computers and websites cannot reach it.
 
 ### One memory on every computer
 

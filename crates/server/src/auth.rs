@@ -249,6 +249,26 @@ impl Caller {
         }
     }
 
+    /// The person at this computer in standalone mode: the rights `memoryos ui` has with the admin key
+    /// of `memoryos setup`, on the same memory.
+    pub fn standalone() -> Self {
+        Self {
+            teams: Vec::new(),
+            ctx: RequestContext {
+                tenant: memoryos_hooks::LOCAL_TENANT.into(),
+                actor: "browser".into(),
+            },
+            key: ApiKey {
+                id: Uuid::nil(),
+                tenant: memoryos_hooks::LOCAL_TENANT.into(),
+                name: "browser".into(),
+                scopes: all_scopes(),
+                max_trust: Trust::System,
+                is_admin: true,
+            },
+        }
+    }
+
     fn allows(&self, scope: &Scope) -> bool {
         if self.is_team_only(scope) {
             return false;

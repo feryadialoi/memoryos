@@ -510,8 +510,9 @@ layer, so browser clients on other origins are not supported.
 A server with accounts also serves the browser page at `/`, sign-in under `/auth`, the person's account
 under `/account`, and the page's requests under `/api`. These belong to the page and to
 `memoryos login`, not to the contract in `docs/openapi.yaml`, and may change with either. `/api` and
-`/account` need the session cookie and an `X-MemoryOS-UI` header. A server without accounts answers
-404 for all of them.
+`/account` need the session cookie and an `X-MemoryOS-UI` header. A server in standalone mode
+(`specs/standalone.md`) serves only the page and `/api`, without a session: `/api` needs the header, and
+both need a `Host` that names this server. Any other server answers 404 for all of them.
 
 Pages: title, body, summary and section limits are in section 8. `GET /v1/pages` returns at most 500
 pages, default 100.
@@ -540,6 +541,7 @@ The environment wins. A missing file is no settings; one that cannot be read sto
 | `MEMORYOS_RERANK_MODEL` | `bge-reranker-base` | One of `bge-reranker-base`, `bge-reranker-v2-m3`, `jina-reranker-v1-turbo-en`, `ms-marco-minilm-l6`, `laya-multilingual`, each pinned to a Hugging Face revision. `memoryos reranker list` shows sizes and languages. Laya is a decision model asked whether each statement answers the query, not a cross-encoder |
 | `MEMORYOS_REFLECT_MIN_FACTS` | `3` | Fewest uncited facts on one subject that a reflect batch offers as a topic, 2 to 1000 |
 | `MEMORYOS_RERANK_TOP` | `10` | Most facts one recall sends to the reranker, as `min(limit * 2, this)`. Below 2 nothing is reranked |
+| `MEMORYOS_STANDALONE` | `false` | `true` serves the browser page at `/` with no sign-in, on the memory of the tenant `local`. Needs a loopback `MEMORYOS_BIND` and no accounts. `memoryos standalone` sets it |
 | `MEMORYOS_PUBLIC_URL` | unset | The address people open, such as `https://memory.example`. With the next two it turns accounts on; needs Postgres, and https unless it is localhost |
 | `MEMORYOS_GOOGLE_CLIENT_ID`, `MEMORYOS_GOOGLE_CLIENT_SECRET` | unset | A Google OAuth client whose redirect URI is `<public URL>/auth/google/callback` |
 | `MEMORYOS_SIGNUP` | `closed` | `open` lets anyone with a Google account create one. `closed` lets only the addresses in the next line. Existing accounts can always sign in |

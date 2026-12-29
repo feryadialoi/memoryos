@@ -157,7 +157,7 @@ async function api(path, options) {
       body: options?.body ? JSON.stringify(options.body) : undefined,
     });
   } catch {
-    throw Object.assign(new Error(CLOUD ? "Cannot reach the server. Check your connection." : "This page lost its connection. Is `memoryos ui` still running?"), { status: 0 });
+    throw Object.assign(new Error(CLOUD ? "Cannot reach the server. Check your connection." : STANDALONE ? "The local server is not running. Start it with: memoryos start" : "This page lost its connection. Is `memoryos ui` still running?"), { status: 0 });
   }
   const text = await response.text();
   let body = null;
@@ -695,6 +695,8 @@ async function start() {
     readSignInProblem();
     readInvite();
     await guarded(loadAccount);
+  } else if (STANDALONE) {
+    S.token = "page";
   } else if (match) {
     S.token = decodeURIComponent(match[1]);
     storageSet(sessionStorage, "memoryos-token", S.token);

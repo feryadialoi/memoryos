@@ -202,7 +202,7 @@ fn start_local_server(base: &str) {
 }
 
 /// A loopback URL whose port takes no connection.
-fn needs_start(base: &str) -> bool {
+pub(crate) fn needs_start(base: &str) -> bool {
     let Ok(url) = Url::parse(base) else {
         return false;
     };

@@ -24,6 +24,9 @@ pub struct Credentials {
     /// The connection `memoryos logout` returns to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Box<Credentials>>,
+    /// The connection `memoryos standalone --off` returns to. Its keys still work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked: Option<Box<Credentials>>,
 }
 
 pub fn path(env: Env<'_>) -> Result<PathBuf, String> {

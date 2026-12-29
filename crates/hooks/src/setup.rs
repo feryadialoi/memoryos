@@ -16,7 +16,7 @@ use serde_json::json;
 use crate::config::{self, process_env, Env};
 use crate::credentials::{self, Credentials};
 use crate::install::{self, Agent};
-use crate::{reflect, settings};
+use crate::{mcp, reflect, settings, standalone};
 use crate::{SetupArgs, UninstallArgs};
 use memoryos_embed::RerankModel;
 
@@ -551,22 +551,26 @@ impl std::str::FromStr for Reranker {
     }
 }
 
-/// The `memoryos` commands `setup --local` runs. Tests use a recording double.
-trait Local {
+/// The `memoryos` commands `setup --local` and `standalone` run. Tests use a recording double.
+pub(crate) trait Local {
     /// Runs `memoryos <args>` with its output shown.
     fn run(&self, args: &[&str], what: &str) -> Result<(), String>;
     /// Runs `memoryos <args>` and returns what it printed on stdout.
     fn output(&self, args: &[&str], what: &str) -> Result<String, String>;
     fn key_works(&self, url: &str, key: &str) -> Result<bool, String>;
+    /// Whether something answers at the local address `url`.
+    fn running(&self, url: &str) -> bool {
+        !mcp::needs_start(url)
+    }
 }
 
 /// This program, so the server and keys come from the same build as `setup`.
-struct LocalServer {
+pub(crate) struct LocalServer {
     exe: PathBuf,
 }
 
 impl LocalServer {
-    fn new() -> Result<Self, String> {
+    pub(crate) fn new() -> Result<Self, String> {
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
         Ok(Self { exe })
     }
@@ -667,10 +671,92 @@ fn setup_local(
     // A configuration file that cannot be merged stops this before anything starts.
     let plans = install::plan_install(agent, global, project, env)?;
 
+    let url = start_local(env, local, reranker, None)?;
+    let keys = ensure_local_keys(env, local, &url)?;
+    let written = install::apply(&plans, false)?;
+
+    let mut lines = vec![keys, written];
+    lines.extend(agent_notes(agent, env));
+    lines.push(format!(
+        "Done. Data is in {}. After a reboot the agent's `memoryos mcp` starts the server.",
+        local_data_dir(env)?.display()
+    ));
+    if is_standalone(&settings::read(&server_env(env)?)?) {
+        lines.push(format!(
+            "See your memory at {}, with no sign-in.",
+            standalone::page_url(&url)
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+pub(crate) fn ensure_local_keys(
+    env: Env<'_>,
+    local: &dyn Local,
+    url: &str,
+) -> Result<String, String> {
+    let url = url.to_owned();
+    ensure_keys(env, &LocalKeys { local, url })
+}
+
+fn is_standalone(lines: &[(String, String)]) -> bool {
+    setting(lines, standalone::SETTING).is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+/// Writes the setting, and says whether standalone mode was on. A file without it is left alone when
+/// there is nothing to turn off.
+pub(crate) fn set_standalone(env: Env<'_>, on: bool) -> Result<bool, String> {
+    let path = server_env(env)?;
+    let was_on = is_standalone(&settings::read(&path)?);
+    if was_on != on {
+        settings::write(&path, &[(standalone::SETTING, on.to_string())])?;
+    }
+    Ok(was_on)
+}
+
+/// The address of the server of a local install.
+pub(crate) fn local_url(env: Env<'_>) -> Result<String, String> {
+    let bind = setting(&settings::read(&server_env(env)?)?, "MEMORYOS_BIND")
+        .unwrap_or_else(|| LOCAL_BIND.to_owned());
+    Ok(format!(
+        "http://{}",
+        bind.replacen("0.0.0.0:", "127.0.0.1:", 1)
+    ))
+}
+
+/// Writes the settings a local server still needs, updates its database and restarts it. Returns its
+/// address. `standalone` turns that mode on or off. Without it a new install gets it, and an
+/// existing one keeps what it has.
+pub(crate) fn start_local(
+    env: Env<'_>,
+    local: &dyn Local,
+    reranker: Option<Reranker>,
+    standalone: Option<bool>,
+) -> Result<String, String> {
     let path = server_env(env)?;
     let data = local_data_dir(env)?;
-    fs::create_dir_all(&data).map_err(|e| format!("cannot create {}: {e}", data.display()))?;
     let existing = settings::read(&path)?;
+    let bind = setting(&existing, "MEMORYOS_BIND").unwrap_or_else(|| LOCAL_BIND.to_owned());
+    let with_accounts = setting(&existing, "MEMORYOS_PUBLIC_URL").is_some_and(|v| !v.is_empty());
+    let only_here = standalone::is_loopback_bind(&bind);
+    if standalone == Some(true) {
+        // The server refuses these too, but only after the one that runs now was stopped.
+        if with_accounts {
+            return Err(format!(
+                "this server has accounts, so it needs its sign-in. Remove MEMORYOS_PUBLIC_URL and the \
+                 Google settings from {} first",
+                path.display()
+            ));
+        }
+        if !only_here {
+            return Err(format!(
+                "other computers can reach this server, and standalone mode has no sign-in. Set \
+                 MEMORYOS_BIND={LOCAL_BIND} in {} first",
+                path.display()
+            ));
+        }
+    }
+    fs::create_dir_all(&data).map_err(|e| format!("cannot create {}: {e}", data.display()))?;
     let mut updates: Vec<(&str, String)> = Vec::new();
     match setting(&existing, "DATABASE_URL") {
         // No database yet: a local install uses SQLite.
@@ -680,6 +766,10 @@ fn setup_local(
                 "DATABASE_URL",
                 format!("sqlite://{}", data.join("memoryos.db").display()),
             ));
+            let unset = setting(&existing, standalone::SETTING).is_none();
+            if standalone.is_none() && unset && only_here && !with_accounts {
+                updates.push((standalone::SETTING, "true".to_owned()));
+            }
         }
         // A database the user chose, such as Postgres from `make local-setup`, stays. Only the
         // store is set to match its URL, which also repairs the `MEMORYOS_STORE=sqlite` an
@@ -699,6 +789,9 @@ fn setup_local(
                 updates.push(("MEMORYOS_STORE", store.to_owned()));
             }
         }
+    }
+    if let Some(on) = standalone {
+        updates.push((standalone::SETTING, on.to_string()));
     }
     if setting(&existing, "MEMORYOS_BIND").is_none() {
         updates.push(("MEMORYOS_BIND", LOCAL_BIND.to_owned()));
@@ -724,23 +817,20 @@ fn setup_local(
     }
     println!("Settings are in {}.", path.display());
 
-    local.run(&["migrate"], "migrating the database")?;
-    println!("Starting the server. The first start downloads about 760 MB of models.");
-    local.run(&["restart"], "starting the server")?;
-
-    let bind =
-        setting(&settings::read(&path)?, "MEMORYOS_BIND").unwrap_or_else(|| LOCAL_BIND.to_owned());
-    let url = format!("http://{}", bind.replacen("0.0.0.0:", "127.0.0.1:", 1));
-    let keys = ensure_keys(env, &LocalKeys { local, url })?;
-    let written = install::apply(&plans, false)?;
-
-    let mut lines = vec![keys, written];
-    lines.extend(agent_notes(agent, env));
-    lines.push(format!(
-        "Done. Data is in {}. After a reboot the agent's `memoryos mcp` starts the server.",
-        data.display()
-    ));
-    Ok(lines.join("\n"))
+    let started = local
+        .run(&["migrate"], "migrating the database")
+        .and_then(|()| {
+            println!("Starting the server. The first start downloads about 760 MB of models.");
+            local.run(&["restart"], "starting the server")
+        });
+    if let Err(reason) = started {
+        // The next start must not turn on a mode the person was told had failed.
+        if standalone == Some(true) && !is_standalone(&existing) {
+            set_standalone(env, false)?;
+        }
+        return Err(reason);
+    }
+    local_url(env)
 }
 
 // ---- The commands ------------------------------------------------------------------------------
@@ -1397,6 +1487,35 @@ mod tests {
         assert!(sandbox.project.join(".mcp.json").exists());
         assert!(report.contains("created"), "{report}");
         assert!(!sandbox.dir().join(".env").exists(), "no Docker settings");
+    }
+
+    // spec: standalone.R-008
+    #[test]
+    fn only_a_new_local_install_is_standalone() {
+        let standalone_after = |before: &[(&str, String)]| {
+            let sandbox = Sandbox::new();
+            let path = sandbox.dir().join("server.env");
+            if !before.is_empty() {
+                settings::write(&path, before).expect("write");
+            }
+            let report = setup_local(
+                &sandbox.env(),
+                &FakeLocal::default(),
+                Agent::ClaudeCode,
+                false,
+                &sandbox.project,
+                None,
+            )
+            .expect("setup");
+            let on = is_standalone(&settings::read(&path).expect("read"));
+            assert_eq!(report.contains("http://localhost:6366"), on, "{report}");
+            on
+        };
+        assert!(standalone_after(&[]));
+        let set = |name, value: &str| [(name, value.to_owned())];
+        assert!(!standalone_after(&set("DATABASE_URL", "sqlite:///old.db")));
+        assert!(!standalone_after(&set("MEMORYOS_STANDALONE", "false")));
+        assert!(!standalone_after(&set("MEMORYOS_BIND", "0.0.0.0:6366")));
     }
 
     #[test]

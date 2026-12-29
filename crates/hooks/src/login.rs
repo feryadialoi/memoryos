@@ -63,8 +63,8 @@ impl Login {
         let before = credentials::load(env)?;
         credentials::save(env, &after_login(before.clone(), &self.url, &self.keys))?;
         // The keys of an account this computer was connected to before are of no more use here.
-        if let Some(old) = before.filter(|old| old.account.is_some()) {
-            if let Err(reason) = disconnect(&old).await {
+        if let Some(old) = before.as_ref().and_then(held_login) {
+            if let Err(reason) = disconnect(old).await {
                 eprintln!("The earlier login of this computer is still active: {reason}");
             }
         }
@@ -125,10 +125,9 @@ pub fn login(url: Option<&str>, agent: Option<Agent>, open: bool) -> Result<(), 
 
 pub fn logout(force: bool) -> Result<(), String> {
     let env: Env<'_> = &process_env;
-    let stored = credentials::load(env)?
-        .filter(|stored| stored.account.is_some())
-        .ok_or("this computer is not logged in")?;
-    if let Err(reason) = runtime()?.block_on(disconnect(&stored)) {
+    let mut stored = credentials::load(env)?.unwrap_or_default();
+    let login = held_login(&stored).ok_or("this computer is not logged in")?;
+    if let Err(reason) = runtime()?.block_on(disconnect(login)) {
         if !force {
             return Err(format!(
                 "{reason}. Nothing changed. `memoryos logout --force` forgets the keys here; then \
@@ -136,6 +135,13 @@ pub fn logout(force: bool) -> Result<(), String> {
             ));
         }
         eprintln!("The keys were not revoked: {reason}");
+    }
+    if stored.account.is_none() {
+        // Standalone mode kept the login. The connection in use stays.
+        stored.parked = None;
+        credentials::save(env, &stored)?;
+        println!("Disconnected. This computer still uses {}.", stored.url);
+        return Ok(());
     }
     match stored.previous {
         Some(previous) => {
@@ -154,7 +160,11 @@ pub fn logout(force: bool) -> Result<(), String> {
 fn after_login(before: Option<Credentials>, url: &str, keys: &DeviceKeys) -> Credentials {
     let previous = match before {
         Some(old) if old.account.is_some() => old.previous,
-        Some(old) if !old.url.is_empty() => Some(Box::new(old)),
+        // A login that standalone mode kept is revoked by the caller, so it must not come back.
+        Some(mut old) if !old.url.is_empty() => {
+            old.parked = old.parked.filter(|kept| kept.account.is_none());
+            Some(Box::new(old))
+        }
         _ => None,
     };
     Credentials {
@@ -163,7 +173,16 @@ fn after_login(before: Option<Credentials>, url: &str, keys: &DeviceKeys) -> Cre
         admin_key: Some(keys.admin_key.clone()),
         account: Some(keys.email.clone()),
         previous,
+        parked: None,
     }
+}
+
+/// The login this computer holds: the one in use, or the one standalone mode keeps.
+fn held_login(stored: &Credentials) -> Option<&Credentials> {
+    [Some(stored), stored.parked.as_deref()]
+        .into_iter()
+        .flatten()
+        .find(|held| held.account.is_some())
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
@@ -473,5 +492,22 @@ mod tests {
         assert!(after_login(None, "https://a", &keys("ada"))
             .previous
             .is_none());
+    }
+
+    // spec: standalone.R-009
+    #[test]
+    fn a_login_kept_by_standalone_mode_is_found_and_replaced() {
+        let kept = after_login(None, "https://a", &keys("ada"));
+        let here = Credentials {
+            url: "http://127.0.0.1:6366".into(),
+            parked: Some(Box::new(kept.clone())),
+            ..Credentials::default()
+        };
+        assert!(held_login(&here) == Some(&kept));
+        let new = after_login(Some(here), "https://b", &keys("bea"));
+        let previous = new.previous.as_deref().expect("the local server");
+        assert_eq!(previous.url, "http://127.0.0.1:6366");
+        assert!(previous.parked.is_none(), "its keys are revoked");
+        assert!(held_login(previous).is_none());
     }
 }

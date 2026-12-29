@@ -37,6 +37,8 @@ pub struct Config {
     pub reflect_min_facts: i64,
     /// `None` when this server has no accounts, as on a person's own computer.
     pub accounts: Option<AccountsConfig>,
+    /// `MEMORYOS_STANDALONE`: serve the browser page without a sign-in, on this computer only.
+    pub standalone: bool,
     /// `MEMORYOS_TEST_EMBEDDER`, in milliseconds per call: use the test embedder, not the model.
     #[cfg(feature = "test-embedder")]
     pub test_embedder_delay: Option<Duration>,
@@ -107,11 +109,14 @@ impl Config {
         let get = |name: &str| lookup(name).filter(|value| !value.trim().is_empty());
         let (store_backend, database_url) = database_from(&get)?;
         let rerank = RerankerSettings::from_get(&get)?;
+        let bind = get("MEMORYOS_BIND").unwrap_or_else(|| DEFAULT_BIND.into());
+        let accounts = accounts_from(&get, store_backend)?;
+        let standalone = standalone(&get, &bind, accounts.is_some())?;
 
         Ok(Self {
             store_backend,
             database_url,
-            bind: get("MEMORYOS_BIND").unwrap_or_else(|| DEFAULT_BIND.into()),
+            bind,
             db_max_connections: number(&get, "MEMORYOS_DB_MAX_CONNECTIONS", 20)?,
             rate_limit_rps: number(&get, "MEMORYOS_RATE_LIMIT_RPS", 100)?,
             client_ip_header: get("MEMORYOS_CLIENT_IP_HEADER"),
@@ -127,7 +132,8 @@ impl Config {
             rerank_model: rerank.model,
             rerank_top: rerank.top,
             reflect_min_facts: reflect_min_facts(&get)?,
-            accounts: accounts_from(&get, store_backend)?,
+            accounts,
+            standalone,
             #[cfg(feature = "test-embedder")]
             test_embedder_delay: get("MEMORYOS_TEST_EMBEDDER")
                 .map(|millis| {
@@ -261,6 +267,36 @@ fn signup(get: &impl Fn(&str) -> Option<String>) -> ConfigResult<Signup> {
     })
 }
 
+/// The page then trusts whoever reaches it, so nobody else may (specs/standalone.md).
+fn standalone(
+    get: &impl Fn(&str) -> Option<String>,
+    bind: &str,
+    accounts: bool,
+) -> ConfigResult<bool> {
+    let on = match get("MEMORYOS_STANDALONE") {
+        None => false,
+        Some(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" => true,
+            "false" => false,
+            _ => return Err("MEMORYOS_STANDALONE must be true or false".into()),
+        },
+    };
+    if on && accounts {
+        return Err(
+            "MEMORYOS_STANDALONE has no sign-in, so it cannot be used with accounts: unset it or \
+             MEMORYOS_PUBLIC_URL"
+                .into(),
+        );
+    }
+    if on && !memoryos_hooks::is_loopback_bind(bind) {
+        return Err(format!(
+            "MEMORYOS_STANDALONE has no sign-in, so MEMORYOS_BIND must be an address of this \
+             computer only, such as {DEFAULT_BIND}, not {bind}"
+        ));
+    }
+    Ok(on)
+}
+
 fn reranker_mode(get: &impl Fn(&str) -> Option<String>) -> ConfigResult<RerankerMode> {
     let Some(text) = get("MEMORYOS_RERANKER") else {
         return Ok(RerankerMode::Local);
@@ -377,6 +413,29 @@ mod tests {
         }
         let local = accounts_with(&[("MEMORYOS_PUBLIC_URL", "http://localhost:6366")]);
         assert!(!local.expect("valid").accounts.expect("on").secure);
+    }
+
+    // spec: standalone.R-002
+    #[test]
+    fn standalone_is_off_unless_set_and_only_for_this_computer() {
+        const ON: (&str, &str) = ("MEMORYOS_STANDALONE", "true");
+        assert!(!load(&[DB]).expect("valid").standalone);
+        assert!(load(&[DB, ON]).expect("valid").standalone);
+        for local in ["127.0.0.1:9000", "[::1]:9000", "localhost:9000"] {
+            assert!(load(&[DB, ON, ("MEMORYOS_BIND", local)]).is_ok(), "{local}");
+        }
+        for open in [
+            "0.0.0.0:6366",
+            "[::]:6366",
+            "192.168.1.5:6366",
+            "localhost.evil:1",
+        ] {
+            let error = message(load(&[DB, ON, ("MEMORYOS_BIND", open)]));
+            assert!(error.contains("MEMORYOS_BIND"), "{open}: {error}");
+        }
+        assert!(message(accounts_with(&[ON])).contains("accounts"));
+        let bad = load(&[DB, ("MEMORYOS_STANDALONE", "maybe")]);
+        assert!(message(bad).contains("MEMORYOS_STANDALONE"));
     }
 
     #[test]

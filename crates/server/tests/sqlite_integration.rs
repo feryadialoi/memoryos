@@ -387,3 +387,140 @@ async fn sqlite_rest_mcp_and_restart_work_without_postgres() {
     let output = server.stop().await;
     assert!(output.success, "{}", output.stderr);
 }
+
+/// A server in standalone mode with one fact and one quarantined fact in the memory of this computer.
+async fn standalone_server(directory: &TempDir) -> (Running, String) {
+    let mut env = env(&database_url(directory));
+    env.push(("MEMORYOS_STANDALONE".to_owned(), "true".to_owned()));
+    let output = run(&env, &["migrate"]).await;
+    assert!(output.success, "{}", output.stderr);
+    let token = create_key(&env, "local").await;
+    let server = Running::start(&env).await;
+    let (status, committed) = server
+        .call(
+            "POST",
+            "/v1/commits",
+            &token,
+            json!({
+                "scope": "agent:a1",
+                "source": "chat",
+                "content": "Ada lives in Bandung",
+                "idempotency_key": "standalone",
+                "facts": [statement("Ada lives in Bandung")]
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    (server, token)
+}
+
+// spec: standalone.R-001, standalone.R-004
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_serves_the_page_and_its_memory_without_a_sign_in() {
+    let directory = TempDir::new().expect("temporary directory");
+    let (server, _) = standalone_server(&directory).await;
+    let page = server.http.get(&server.url).send().await.expect("page");
+    assert_eq!(page.status(), StatusCode::OK);
+    assert!(page
+        .text()
+        .await
+        .expect("html")
+        .contains("data-standalone>"));
+
+    let ask = |method: &str, path: &str| {
+        let method = method.parse::<reqwest::Method>().expect("method");
+        let request = server
+            .http
+            .request(method, format!("{}{path}", server.url))
+            .header("x-memoryos-ui", "page")
+            .json(&json!({"query": "Ada", "scopes": ["agent:a1"]}));
+        async move {
+            let response = request.send().await.expect("answer");
+            let status = response.status();
+            (status, response.json::<Value>().await.expect("JSON"))
+        }
+    };
+    let (status, scopes) = ask("GET", "/api/scopes").await;
+    assert_eq!(status, StatusCode::OK, "{scopes}");
+    assert_eq!(scopes["scopes"][0]["scope"], "agent:a1");
+    let (status, found) = ask("POST", "/api/recall").await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(
+        found["facts"][0]["fact"]["statement"],
+        "Ada lives in Bandung"
+    );
+    let (status, _) = ask("GET", "/api/quarantine?scopes=agent:a1").await;
+    assert_eq!(status, StatusCode::OK, "the person may review");
+
+    // What `memoryos ui` cannot do, this page cannot either, and agents still need a key.
+    let (status, _) = ask("POST", "/api/commits").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = ask("GET", "/v1/scopes").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = ask("POST", "/mcp").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    server.stop().await;
+}
+
+// spec: standalone.R-003
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_refuses_other_websites() {
+    let directory = TempDir::new().expect("temporary directory");
+    let (server, _) = standalone_server(&directory).await;
+    let port = server.url.rsplit(':').next().expect("port").to_owned();
+    let status = |path: &str, host: String, header: bool| {
+        let mut request = server
+            .http
+            .get(format!("{}{path}", server.url))
+            .header("host", host);
+        if header {
+            request = request.header("x-memoryos-ui", "page");
+        }
+        async move { request.send().await.expect("answer").status() }
+    };
+    let own = format!("localhost:{port}");
+    assert_eq!(status("/", own.clone(), false).await, StatusCode::OK);
+    assert_eq!(status("/api/scopes", own.clone(), true).await, 200);
+    assert_eq!(status("/api/scopes", own, false).await, 403);
+    let rebound = format!("evil.example:{port}");
+    assert_eq!(status("/", rebound.clone(), false).await, 403);
+    assert_eq!(status("/api/scopes", rebound, true).await, 403);
+
+    let preflight = server
+        .http
+        .request(
+            reqwest::Method::OPTIONS,
+            format!("{}/api/scopes", server.url),
+        )
+        .header("origin", "http://localhost:3000")
+        .header("access-control-request-method", "GET")
+        .header("access-control-request-headers", "x-memoryos-ui")
+        .send()
+        .await
+        .expect("answer");
+    assert_eq!(preflight.status(), StatusCode::FORBIDDEN);
+    assert!(!preflight
+        .headers()
+        .contains_key("access-control-allow-origin"));
+    server.stop().await;
+}
+
+// spec: standalone.R-001
+#[tokio::test(flavor = "multi_thread")]
+async fn without_standalone_mode_there_is_no_page() {
+    let directory = TempDir::new().expect("temporary directory");
+    let env = env(&database_url(&directory));
+    let output = run(&env, &["migrate"]).await;
+    assert!(output.success, "{}", output.stderr);
+    let server = Running::start(&env).await;
+    for path in ["/", "/app.js", "/api/scopes"] {
+        let request = server.http.get(format!("{}{path}", server.url));
+        let response = request.header("x-memoryos-ui", "page").send().await;
+        assert_eq!(
+            response.expect("answer").status(),
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    server.stop().await;
+}

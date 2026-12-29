@@ -17,6 +17,7 @@ mod readiness;
 mod reranker;
 pub mod routes;
 mod service;
+mod standalone;
 pub mod telemetry;
 pub mod tui;
 pub mod ui;

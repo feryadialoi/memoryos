@@ -531,7 +531,7 @@ const VERSION_STATUS = {
 // "New page": a name, then the editor opens on an empty page; saving creates it.
 // "New page": a name, then the editor opens on an empty page; saving creates it.
 function renderNewPage() {
-  if (CLOUD) return null;
+  if (!HAS_EDITOR) return null;
   const scope = S.scope;
   const start = () => openDialog({
     title: "New page",
@@ -556,7 +556,7 @@ function openPages() {
       const waiting = pending > 0 && h("button", { class: "ds-link link-btn", onclick: openReview }, `${plural(pending, "edit")} waiting for review`);
       nameWindow(win, "Knowledge", pages.length >= PAGE_LIST_LIMIT ? `The first ${PAGE_LIST_LIMIT} pages by name` : "Runbooks, guides and other pages");
       if (!pages.length) {
-        return empty("No pages yet", CLOUD ? "Ask your agent to write one." : "Start one with New page, or let your agent write one.",
+        return empty("No pages yet", !HAS_EDITOR ? "Ask your agent to write one." : "Start one with New page, or let your agent write one.",
           h("div", { class: "ds-empty-action" }, renderNewPage(), waiting));
       }
       const results = h("div", {});
@@ -612,7 +612,7 @@ function renderPage(win) {
           storageSet(localStorage, "memoryos-page-view", value);
           for (const other of openWindows.values()) if (other.key.startsWith("page:")) drawWindow(other);
         }),
-        !older && !CLOUD && h("button", { class: "ds-btn ds-btn-sm", disabled: S.editing === page.slug, onclick: () => editInEditor(page.slug) },
+        !older && HAS_EDITOR && h("button", { class: "ds-btn ds-btn-sm", disabled: S.editing === page.slug, onclick: () => editInEditor(page.slug) },
           S.editing === page.slug ? "Open in your editor" : "Open in editor")),
       h("div", { class: "meta" },
         badge(older ? "Older version" : "Current", older ? "past" : "current"),
@@ -669,7 +669,7 @@ function openSpaces() {
       return h("div", {},
         part("People", inKind("user")), part("Agents", inKind("agent")),
         // A new space starts in the editor of this computer, which a server does not have.
-        part("Shared", inKind("shared"), !CLOUD && renderNewSpace()),
+        part("Shared", inKind("shared"), HAS_EDITOR && renderNewSpace()),
         CLOUD && part("Teams", S.scopes.filter((item) => teamOf(item.scope)).sort((a, b) => spaceName(a.scope).localeCompare(spaceName(b.scope))), renderNewTeam()),
         S.truncated && h("p", { class: "help" }, "Showing the 500 most recently used spaces."));
     },
