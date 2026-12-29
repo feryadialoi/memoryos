@@ -343,34 +343,38 @@ function createSky({ canvas, keys, tip, on }) {
   let halo = null;
   let newDot = null;
 
-  function dot(rgb, glow) {
+  const GLOW = [[0, 1], [0.16, 0.95], [0.26, 0.32], [0.55, 0.08], [1, 0]];
+  const PLAIN = [[0, 1], [0.3, 1], [0.36, 0], [1, 0]];
+  const MIST = [[0, 0.8], [0.3, 0.46], [0.6, 0.14], [1, 0]]; // No edge, or it reads as a disc on a light page.
+
+  function dot(rgb, stops) {
     const sprite = document.createElement("canvas");
     sprite.width = sprite.height = 64;
     const paint = sprite.getContext("2d");
     const fill = paint.createRadialGradient(32, 32, 0, 32, 32, 32);
-    const stops = glow ? [[0, 1], [0.16, 0.95], [0.26, 0.32], [0.55, 0.08], [1, 0]] : [[0, 1], [0.3, 1], [0.36, 0], [1, 0]];
     for (const [at, alpha] of stops) fill.addColorStop(at, `rgba(${rgb.map(Math.round)}, ${alpha})`);
     paint.fillStyle = fill;
     paint.fillRect(0, 0, 64, 64);
     return sprite;
   }
 
-  // The points in the dark glow and add up; on a light page they are plain dots, darker when newer.
+  // The points in the dark glow and add up; on a light page they are plain dots in
+  // blue ink, darker when newer: the teal of the dark page turns to a dull green there.
   function setTheme(isDarkNow) {
     dark = isDarkNow;
-    const ramp = dark ? [[44, 92, 138], [45, 190, 190], [236, 255, 250]] : [[132, 166, 186], [24, 140, 132], [4, 62, 56]];
+    const ramp = dark ? [[44, 92, 138], [45, 190, 190], [236, 255, 250]] : [[158, 174, 222], [62, 98, 226], [16, 24, 78]];
     dots = Array.from({ length: 16 }, (_, i) => {
       const share = (i / 15) * 2;
       const [from, into] = share < 1 ? [ramp[0], ramp[1]] : [ramp[1], ramp[2]];
-      return dot(from.map((value, k) => value + (into[k] - value) * (share % 1 || (i === 15 ? 1 : 0))), dark);
+      return dot(from.map((value, k) => value + (into[k] - value) * (share % 1 || (i === 15 ? 1 : 0))), dark ? GLOW : PLAIN);
     });
-    endedDot = dot(dark ? [104, 112, 124] : [186, 194, 197], dark);
-    halo = dot(dark ? [45, 190, 190] : [24, 140, 132], true);
-    newDot = dot(dark ? [255, 214, 150] : [190, 110, 10], true);
+    endedDot = dot(dark ? [104, 112, 124] : [196, 200, 212], dark ? GLOW : PLAIN);
+    halo = dark ? dot([45, 190, 190], GLOW) : dot([62, 98, 226], MIST);
+    newDot = dot(dark ? [255, 214, 150] : [214, 112, 20], GLOW);
     const style = getComputedStyle(document.documentElement);
     color = {
-      page: dark ? "#04070a" : "#f6f8f8", text: dark ? "#eef7f5" : "#0b1614", quiet: dark ? "#91a3a1" : "#54625d",
-      halo: dark ? "rgba(4, 7, 10, 0.85)" : "rgba(246, 248, 248, 0.9)", line: dark ? "#4fd6cf" : "#0f766e",
+      page: dark ? "#04070a" : "#f8f9fc", text: dark ? "#eef7f5" : "#0f1428", quiet: dark ? "#91a3a1" : "#555c74",
+      halo: dark ? "rgba(4, 7, 10, 0.85)" : "rgba(248, 249, 252, 0.9)", line: dark ? "#4fd6cf" : "#4a63c8",
       font: style.getPropertyValue("--ds-font").trim() || "system-ui",
     };
     wake();

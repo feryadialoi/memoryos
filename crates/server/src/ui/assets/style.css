@@ -11,18 +11,18 @@
 }
 
 :root {
-  --ds-accent: #0f766e;
-  --ds-solid: #0f766e;
-  --ds-accent-text: light-dark(#0b5e58, #5eead4);
-  --ds-bg: light-dark(#f6f8f8, #04070a);
+  --ds-accent: light-dark(#2f4fd0, #0f766e);
+  --ds-solid: light-dark(#2f4fd0, #0f766e);
+  --ds-accent-text: light-dark(#2a46b8, #5eead4);
+  --ds-bg: light-dark(#f8f9fc, #04070a);
   --ds-panel: light-dark(#ffffff, #0b1114);
-  --ds-card: light-dark(#eef2f1, #141d20);
-  --ds-raised: light-dark(#e2e8e6, #1d292c);
-  --ds-raised-hover: light-dark(#d5dedb, #29383b);
-  --ds-line: light-dark(rgb(10 50 40 / 0.12), rgb(150 220 215 / 0.13));
-  --ds-fg: light-dark(#0b1614, #eef7f5);
-  --ds-muted: light-dark(#43504c, #b3c3c1);
-  --ds-subtle: light-dark(#54625d, #91a3a1);
+  --ds-card: light-dark(#f1f3f9, #141d20);
+  --ds-raised: light-dark(#e6e9f3, #1d292c);
+  --ds-raised-hover: light-dark(#d9deec, #29383b);
+  --ds-line: light-dark(rgb(20 30 80 / 0.12), rgb(150 220 215 / 0.13));
+  --ds-fg: light-dark(#0f1428, #eef7f5);
+  --ds-muted: light-dark(#434a62, #b3c3c1);
+  --ds-subtle: light-dark(#555c74, #91a3a1);
 }
 [hidden] { display: none !important; }
 code { font: 12.5px var(--ds-mono); padding: 1px 5px; background: var(--ds-raised); border-radius: 5px; }
@@ -204,7 +204,7 @@ button.chain-item:hover { background: var(--ds-raised); }
 .sign-in-card p { margin-top: 10px; color: var(--ds-muted); }
 .sign-in-card form { display: flex; justify-content: center; gap: 8px; margin-top: 22px; }
 .sign-in-card .help { font-size: 13px; color: var(--ds-subtle); }
-.sign-in-mark { width: 48px; height: 48px; margin-bottom: 14px; }
+.sign-in-mark { width: 48px; height: 48px; margin-bottom: 14px; background: var(--ds-accent); border-radius: 13.5px; }
 .sign-in-button { width: 100%; justify-content: center; margin-top: 22px; }
 .sign-in-card .sign-in-problem { padding: 10px 14px; border-radius: 12px; font-size: 13px; color: var(--ds-bad); background: color-mix(in srgb, var(--ds-bad) 12%, transparent); }
 .sign-in-card .sign-in-invite { padding: 10px 14px; border-radius: 12px; font-size: 13px; color: var(--ds-accent-text); background: color-mix(in srgb, var(--ds-accent-text) 12%, transparent); }

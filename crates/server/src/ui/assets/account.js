@@ -57,7 +57,7 @@ function readSignInProblem() {
 
 function renderSignIn() {
   return h("main", { class: "sign-in" }, h("div", { class: "ds-panel sign-in-card" },
-    h("img", { class: "sign-in-mark", alt: "", src: document.querySelector("link[rel=icon]").href }),
+    h("img", { class: "sign-in-mark", alt: "", src: document.querySelector("link[rel=icon]").href.replace("%230f766e", "none") }) /* The square is drawn in CSS, in the accent of the theme. */,
     h("h1", {}, "MemoryOS"),
     h("p", {}, "One private memory for all your AI agents, on every computer you use."),
     signInProblem && h("p", { class: "sign-in-problem", role: "alert" }, signInProblem),
