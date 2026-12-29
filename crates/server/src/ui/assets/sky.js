@@ -339,13 +339,21 @@ function createSky({ canvas, keys, tip, on }) {
   let dark = true;
   let color = {};
   let dots = [];
+  let inks = [];
   let endedDot = null;
   let halo = null;
   let newDot = null;
 
   const GLOW = [[0, 1], [0.16, 0.95], [0.26, 0.32], [0.55, 0.08], [1, 0]];
+  const BLOOM = [[0, 1], [0.3, 1], [0.36, 0.26], [0.6, 0.08], [1, 0]];
   const PLAIN = [[0, 1], [0.3, 1], [0.36, 0], [1, 0]];
-  const MIST = [[0, 0.8], [0.3, 0.46], [0.6, 0.14], [1, 0]]; // No edge, or it reads as a disc on a light page.
+  const WASH = [[0, 0.46], [0.2, 0.38], [0.45, 0.19], [0.7, 0.06], [1, 0]];
+  // The colors of the light page, one family from blue to plum. A thing keeps its own in every form.
+  const HUES = [[36, 104, 232], [72, 78, 226], [112, 68, 216], [152, 60, 200], [28, 132, 222], [92, 92, 232], [184, 62, 172]];
+  const WHITE = [255, 255, 255];
+  const INK = [18, 20, 46];
+  const mix = (from, into, share) => from.map((value, k) => value + (into[k] - value) * share);
+  const inkOf = (group) => inks[parseInt(group.key.slice(-6), 16) % HUES.length] || inks[0];
 
   function dot(rgb, stops) {
     const sprite = document.createElement("canvas");
@@ -358,18 +366,18 @@ function createSky({ canvas, keys, tip, on }) {
     return sprite;
   }
 
-  // The points in the dark glow and add up; on a light page they are plain dots in
-  // blue ink, darker when newer: the teal of the dark page turns to a dull green there.
+  // On the dark page the points glow and add up. Light cannot glow on a light page, so there every thing
+  // spreads a wash of its own color, and its points are ink in that color, darker when newer.
   function setTheme(isDarkNow) {
     dark = isDarkNow;
-    const ramp = dark ? [[44, 92, 138], [45, 190, 190], [236, 255, 250]] : [[158, 174, 222], [62, 98, 226], [16, 24, 78]];
-    dots = Array.from({ length: 16 }, (_, i) => {
-      const share = (i / 15) * 2;
-      const [from, into] = share < 1 ? [ramp[0], ramp[1]] : [ramp[1], ramp[2]];
-      return dot(from.map((value, k) => value + (into[k] - value) * (share % 1 || (i === 15 ? 1 : 0))), dark ? GLOW : PLAIN);
-    });
+    const ramp = [[44, 92, 138], [45, 190, 190], [236, 255, 250]];
+    dots = !dark ? [] : Array.from({ length: 16 }, (_, i) => dot(i < 8 ? mix(ramp[0], ramp[1], i / 7.5) : mix(ramp[1], ramp[2], i / 7.5 - 1), GLOW));
+    inks = dark ? [] : HUES.map((rgb) => ({
+      wash: dot(mix(rgb, WHITE, 0.25), WASH),
+      dots: Array.from({ length: 16 }, (_, i) => dot(i < 9 ? mix(mix(rgb, WHITE, 0.3), rgb, i / 8) : mix(rgb, INK, (i - 8) / 10), BLOOM)),
+    }));
     endedDot = dot(dark ? [104, 112, 124] : [196, 200, 212], dark ? GLOW : PLAIN);
-    halo = dark ? dot([45, 190, 190], GLOW) : dot([62, 98, 226], MIST);
+    halo = dot(ramp[1], GLOW);
     newDot = dot(dark ? [255, 214, 150] : [214, 112, 20], GLOW);
     const style = getComputedStyle(document.documentElement);
     color = {
@@ -431,7 +439,7 @@ function createSky({ canvas, keys, tip, on }) {
     ctx.globalAlpha = 1;
     ctx.fillStyle = color.page;
     ctx.fillRect(0, 0, width, height);
-    if (dark) ctx.globalCompositeOperation = "lighter";
+    ctx.globalCompositeOperation = dark ? "lighter" : "multiply";
     if (mode === "link") {
       for (const group of groups) { group.x = Math.cos(group.angle + turn) * RING; group.y = Math.sin(group.angle + turn) * RING; group.z = 0; }
     }
@@ -441,11 +449,13 @@ function createSky({ canvas, keys, tip, on }) {
     drawLines(now, lit);
     if (mode === "thing") {
       for (const group of groups) {
-        const size = group.r * group.scale * 4.6;
-        ctx.globalAlpha = hits || (near && !near.has(group.key)) ? 0.03 : dark ? 0.13 : 0.1;
-        ctx.drawImage(halo, group.sx - size / 2, group.sy - size / 2, size, size);
+        const size = Math.max(group.r, dark ? 0 : 13) * group.scale * 4.6;
+        const quiet = hits || (near && !near.has(group.key));
+        ctx.globalAlpha = dark ? (quiet ? 0.03 : 0.13) : quiet ? 0.16 : 1;
+        ctx.drawImage(dark ? halo : inkOf(group).wash, group.sx - size / 2, group.sy - size / 2, size, size);
       }
     }
+    if (!dark) ctx.globalCompositeOperation = "source-over";
     const moved = drawPoints(now, dt, near);
     ctx.globalCompositeOperation = "source-over";
     drawNames(near);
@@ -481,7 +491,7 @@ function createSky({ canvas, keys, tip, on }) {
         const v = 1 - u;
         const size = mine ? 17 : 10;
         ctx.globalAlpha = Math.sin(u * Math.PI) * 0.9 * drift;
-        ctx.drawImage(dots[dark ? 13 : 9], v * v * a.sx + 2 * u * v * mx + u * u * b.sx - size / 2, v * v * a.sy + 2 * u * v * my + u * u * b.sy - size / 2, size, size);
+        ctx.drawImage(dark ? dots[13] : inkOf(a).dots[9], v * v * a.sx + 2 * u * v * mx + u * u * b.sx - size / 2, v * v * a.sy + 2 * u * v * my + u * u * b.sy - size / 2, size, size);
       }
     }
   }
@@ -529,9 +539,9 @@ function createSky({ canvas, keys, tip, on }) {
 
       const [sx, sy, scale] = project(point.x, point.y, point.z);
       point.sx = sx; point.sy = sy;
-      const size = (ended ? 12 : 14 + point.fresh * 9) * Math.min(Math.pow(scale, 0.72), 3.2) * settings.pointSize * (rank !== undefined ? 1.35 : 1) * (point.id === picked ? 1.9 : 1);
+      const size = (ended ? 12 : 14 + point.fresh * 9) * Math.min(Math.pow(scale, 0.72), 3.2) * settings.pointSize * (dark ? 1 : 1.18) * (rank !== undefined ? 1.35 : 1) * (point.id === picked ? 1.9 : 1);
       ctx.globalAlpha = point.id === picked ? 1 : point.alpha;
-      ctx.drawImage(ended ? endedDot : dots[2 + Math.round(point.fresh * 13)], sx - size / 2, sy - size / 2, size, size);
+      ctx.drawImage(ended ? endedDot : (dark ? dots : inkOf(group).dots)[2 + Math.round(point.fresh * 13)], sx - size / 2, sy - size / 2, size, size);
       if (point.flash > 0.03) {
         const glow = size * (1 + point.flash * 1.9);
         ctx.globalAlpha = Math.min(point.flash, 1) * 0.75;
