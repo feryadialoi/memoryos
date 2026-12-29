@@ -177,69 +177,44 @@ function createSky({ canvas, keys, tip, on }) {
     wake();
   }
 
-  // The facts of a big thing stand in circles around an open middle, which holds its name, the newest on
-  // the inner one, in the same order as on the ring of "link". Those of a small thing stand in short
-  // rows over its name, so that the few big things are the only circles.
-  function circle(group) {
+  // The facts of a thing stand in rows over its name and read like a paragraph, the newest first.
+  // `r` is half the width of the rows and `low` half their height.
+  function rows(group) {
     const count = group.points.length;
     const step = 9;
-    group.rows = count <= 24;
-    if (group.rows) {
-      const wide = count <= 6 ? count : Math.ceil(Math.sqrt(count * 2.6));
-      const high = Math.ceil(count / wide) || 1;
-      group.points.forEach((point, i) => {
-        const row = Math.floor(i / wide);
-        const x = ((i % wide) - (Math.min(wide, count - row * wide) - 1) / 2) * step;
-        const y = (row - (high - 1) / 2) * step;
-        point.turn = Math.atan2(y, x);
-        point.out = Math.hypot(x, y);
-      });
-      group.inner = 0;
-      group.r = Math.max(wide - 1, 0) * step / 2 + 5;
-      group.low = (high - 1) * step / 2 + 5;
-      return;
-    }
-    const single = (count * step) / 6.283;
-    group.inner = Math.min(single, Math.max(46, Math.min(group.name.length * 6 + 14, 68)));
-    const seats = [];
-    let room = 0;
-    while (room < count) {
-      seats.push(Math.max(1, Math.round(((group.inner + seats.length * step) * 6.283) / step)));
-      room += seats[seats.length - 1];
-    }
-    // Every circle gives up the same share of its seats, so the outer one is not left ragged.
-    let i = 0;
-    let sum = 0;
-    seats.forEach((size, circleAt) => {
-      sum += size;
-      const start = i;
-      const stop = Math.round((sum / room) * count);
-      for (; i < stop; i++) {
-        group.points[i].turn = ((i - start) / (stop - start)) * 6.283 - Math.PI / 2;
-        group.points[i].out = group.inner + circleAt * step;
-      }
+    const wide = count <= 6 ? Math.max(count, 1) : Math.ceil(Math.sqrt(count * 3));
+    const high = Math.ceil(count / wide) || 1;
+    group.points.forEach((point, i) => {
+      point.ox = ((i % wide) - (wide - 1) / 2) * step;
+      point.oy = (Math.floor(i / wide) - (high - 1) / 2) * step;
     });
-    group.r = group.low = group.inner + (seats.length - 1) * step + 5;
+    group.r = ((wide - 1) * step) / 2 + 5;
+    group.low = ((high - 1) * step) / 2 + 5;
   }
 
   function clusters(before) {
     const places = readPlaces();
+    // As wide as the screen: flat on a wide one, tall on a phone.
+    const wide = free().w / free().h;
+    const stretch = Math.sqrt(Math.max(0.4, Math.min(wide, 1.9)));
     groups.forEach((group, i) => {
-      circle(group);
+      rows(group);
+      // The room it needs, with its name below.
+      const [halfWide, halfHigh] = [Math.max(group.r, Math.min(group.name.length, 24) * 4) + 9, group.low + 23];
       const old = before.get(group.key);
       const place = Array.isArray(places[group.key]) && places[group.key].every(Number.isFinite) ? places[group.key] : old && [old.x, old.y, old.z];
-      const radius = 62 * Math.sqrt(i);
-      group.pinned = Boolean(place);
-      [group.x, group.y, group.z] = place || [Math.cos(i * GOLDEN) * radius, Math.sin(i * GOLDEN) * radius * 0.62, (((i * 37) % 19) - 9) * 4];
+      const radius = 85 * Math.sqrt(i);
+      Object.assign(group, { halfWide, halfHigh, pinned: Boolean(place) });
+      [group.x, group.y, group.z] = place || [Math.cos(i * GOLDEN) * radius * stretch, (Math.sin(i * GOLDEN) * radius) / stretch,(((i * 37) % 19) - 9) * 4];
     });
     // Pushes clusters apart and pulls linked ones together. Those placed by hand do not move.
     const rounds = groups.length > 200 ? 110 : 340;
-    // As wide as the screen: flat on a wide one, tall on a phone.
-    const shape = Math.max(0.5, Math.min((free().w / free().h) ** 1.7, 5));
-    const across = 0.006 / Math.max(1, shape * 1.6);
+    const shape = Math.max(0.2, Math.min(wide ** 1.7, 5));
+    const across = 0.006 / Math.max(0.3, shape * 0.8);
     const flat = 0.008 * shape;
     for (let round = 0; round < rounds; round++) {
-      const heat = 1 - round / rounds;
+      // The last part only pushes apart, so that no two are left on each other.
+      const heat = Math.max(0, 1 - round / (rounds * 0.55));
       for (let i = 0; i < groups.length; i++) {
         const a = groups[i];
         if (!a.pinned) { a.x -= a.x * across * heat; a.y -= a.y * flat * heat; }
@@ -248,12 +223,16 @@ function createSky({ canvas, keys, tip, on }) {
           if (a.pinned && b.pinned) continue;
           let dx = a.x - b.x;
           let dy = a.y - b.y;
-          const distance = Math.hypot(dx, dy) || 1;
-          const least = a.r + b.r + 28;
-          const pull = distance < least ? (least - distance) * 0.25
-            : -Math.min(a.thing.links.get(b.key)?.weight || 0, 14) * 0.00045 * (distance - least) * heat;
-          dx *= pull / distance;
-          dy *= pull / distance;
+          const overX = a.halfWide + b.halfWide - Math.abs(dx);
+          const overY = a.halfHigh + b.halfHigh - Math.abs(dy);
+          if (overX > 0 && overY > 0) {
+            // They cover each other: apart by the shorter way.
+            if (overX < overY) { dx = (dx < 0 ? -1 : 1) * overX * 0.4; dy = 0; } else { dy = (dy < 0 ? -1 : 1) * overY * 0.4; dx = 0; }
+          } else {
+            const pull = -Math.min(a.thing.links.get(b.key)?.weight || 0, 14) * 0.00045 * heat;
+            dx *= pull;
+            dy *= pull;
+          }
           if (!a.pinned) { a.x += b.pinned ? 2 * dx : dx; a.y += b.pinned ? 2 * dy : dy; }
           if (!b.pinned) { b.x -= a.pinned ? 2 * dx : dx; b.y -= a.pinned ? 2 * dy : dy; }
         }
@@ -331,11 +310,12 @@ function createSky({ canvas, keys, tip, on }) {
     } else {
       let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
       const cover = (x, y, r) => { x0 = Math.min(x0, x - r); x1 = Math.max(x1, x + r); y0 = Math.min(y0, y - r); y1 = Math.max(y1, y + r); };
-      if (mode === "time") { for (const point of points) if (!point.off) cover(point.ox, point.oy, 6); } else for (const group of groups) cover(group.x, group.y, group.r + 14);
+      if (mode === "time") { for (const point of points) if (!point.off) cover(point.ox, point.oy, 6); } else for (const group of groups) { cover(group.x - group.halfWide, group.y - group.halfHigh, 0); cover(group.x + group.halfWide, group.y + group.halfHigh, 0); }
       if (x0 === Infinity) { to.s = 1; return; }
       to.x = (x0 + x1) / 2;
       to.y = (y0 + y1) / 2;
-      to.s = Math.min((room.w - 70) / Math.max(x1 - x0, 1), (room.h - 40) / Math.max(y1 - y0, 1), 2.2);
+      // The sides come nearer while the sky sways, so they keep a tenth free.
+      to.s = Math.min((room.w * 0.9 - 20) / Math.max(x1 - x0, 1),(room.h - 40) / Math.max(y1 - y0, 1), 2.2);
     }
     wake();
   }
@@ -374,16 +354,16 @@ function createSky({ canvas, keys, tip, on }) {
 
   // ---- Colors ----------------------------------------------------------------------------------
 
-  // One look for both pages: neutral dots that grow stronger with news, and one accent for the newest.
+  // One look for both pages: one family of blue, and a point stands out more the newer its fact is.
   // The light page is the dark one turned over, so only these values differ and never how it is drawn.
   const LOOKS = {
     dark: {
-      page: "#0c0c0e", text: "#f1f1f3", quiet: "#9c9ca6", veil: "rgba(12, 12, 14, 0.88)", line: "#a9adba",
-      old: [98, 101, 112], now: [214, 216, 224], fresh: [150, 174, 232], ended: [66, 67, 75],
+      page: "#0a0c12", text: "#eef1f8", quiet: "#98a1b5", veil: "rgba(10, 12, 18, 0.88)", line: "#6f86c4",
+      old: [66, 86, 142], now: [100, 140, 236], fresh: [182, 208, 255], ended: [44, 52, 76],
     },
     light: {
-      page: "#f7f8fa", text: "#1c2333", quiet: "#5d6679", veil: "rgba(247, 248, 250, 0.94)", line: "#7f8dab",
-      old: [178, 189, 211], now: [104, 125, 172], fresh: [36, 58, 118], ended: [219, 224, 233],
+      page: "#f7f8fa", text: "#1c2333", quiet: "#5d6679", veil: "rgba(247, 248, 250, 0.94)", line: "#9aa9c9",
+      old: [194, 206, 230], now: [146, 168, 216], fresh: [92, 124, 200], ended: [225, 230, 239],
     },
   };
   const DOT = [[0, 1], [0.31, 1], [0.37, 0], [1, 0]]; // Crisp: a soft edge reads as dirt on a light page.
@@ -437,8 +417,8 @@ function createSky({ canvas, keys, tip, on }) {
     if (!held) {
       spin += dt * 0.16 * drift;
       if (!focus && !hover && !hits) {
-        // It sways and does not go round: from the side the circles would cover each other.
-        if (mode === "thing") to.yaw += Math.cos(spin / 2) * dt * 0.01 * drift;
+        // It sways and does not go round: from the side the clusters would cover each other.
+        if (mode === "thing") to.yaw += Math.cos(spin / 2) * dt * 0.005 * drift;
         if (mode === "link") turn += dt * 0.012 * drift;
       }
     }
@@ -493,10 +473,9 @@ function createSky({ canvas, keys, tip, on }) {
       if (!mine && (focus || hits || !strong)) continue;
       const mx = mode === "link" ? ox + (a.sx + b.sx - 2 * ox) * 0.12 : (a.sx + b.sx) / 2 + (b.sy - a.sy) * 0.16;
       const my = mode === "link" ? oy + (a.sy + b.sy - 2 * oy) * 0.12 : (a.sy + b.sy) / 2 - (b.sx - a.sx) * 0.16;
-      // By thing a line stops at the circle and leaves the middle free.
+      // By thing a line stops at the rows and does not run through them.
       const edge = (group) => {
-        const far = Math.hypot(mx - group.sx, my - group.sy) || 1;
-        const part = mode === "thing" ? Math.min((group.r * group.scale) / far, 1) : 0;
+        const part = mode === "thing" ? Math.min(((group.r + 3) * group.scale) / Math.abs(mx - group.sx || 1), ((group.low + 3) * group.scale) / Math.abs(my - group.sy || 1), 1) : 0;
         return [group.sx + (mx - group.sx) * part, group.sy + (my - group.sy) * part];
       };
       const [ax, ay] = edge(a);
@@ -536,13 +515,11 @@ function createSky({ canvas, keys, tip, on }) {
       } else if (!point.off && mode === "time") {
         x = point.ox; y = point.oy + Math.sin(now / 1700 + point.ox / 90) * 5 * drift; z = point.oz;
       } else if (!point.off) {
-        // A circle always faces the reader, however the sky is turned.
-        const angle = point.turn + (group.rows ? 0 : spin * 0.2);
-        const right = Math.cos(angle) * point.out;
-        const down = Math.sin(angle) * point.out;
-        x = group.x + right * cosYaw + down * sinPitch * sinYaw;
+        // The rows always face the reader, however the sky is turned. A slow wave runs through them.
+        const down = point.oy + Math.sin(now / 1500 + point.ox / 45 + group.x / 90) * 1.3 * drift;
+        x = group.x + point.ox * cosYaw + down * sinPitch * sinYaw;
         y = group.y + down * cosPitch;
-        z = group.z + right * sinYaw - down * sinPitch * cosYaw;
+        z = group.z + point.ox * sinYaw - down * sinPitch * cosYaw;
       }
       const pace = calm.matches ? 1 : 1 - Math.exp(-dt * point.pace);
       const [dx, dy, dz] = [(x - point.x) * pace, (y - point.y) * pace, (z - point.z) * pace];
@@ -619,8 +596,8 @@ function createSky({ canvas, keys, tip, on }) {
       }
       return;
     }
-    // By thing: the lit cluster first, then the big ones. A name stands in the middle of its circle when
-    // it fits, else below. One that would cover another name or circle is made shorter or left out.
+    // By thing: the lit cluster first, then the big ones. A name that would cover
+    // another name or cluster is made shorter or left out.
     ctx.textAlign = "center";
     const order = [...groups].sort((a, b) => (b === focus) + (b === hover) - (a === focus) - (a === hover) || b.points.length - a.points.length);
     const taken = [];
@@ -636,11 +613,9 @@ function createSky({ canvas, keys, tip, on }) {
         if (group.nameKey !== ctx.font + text) { group.nameKey = ctx.font + text; group.nameWidth = ctx.measureText(text).width; }
         return group.nameWidth;
       };
-      let size = Math.min(12 + Math.sqrt(group.points.length) * 0.28, 16);
+      const size = lit ? 16 : Math.min(12 + Math.sqrt(group.points.length) * 0.28, 16);
       ctx.font = `${lit || group.points.length > 40 ? 600 : 500} ${size}px ${color.font}`;
-      const middle = measure(group.name) / 2 + 7 < group.inner * group.scale;
-      if (lit && !middle) { size = 16; ctx.font = `600 ${size}px ${color.font}`; }
-      const y = middle ? group.sy + size * 0.35 : group.sy + group.low * group.scale + size;
+      const y = group.sy + group.low * group.scale + size;
       group.nameY = y - size * 0.35;
       const boxOf = (text) => {
         measure(text);
@@ -649,7 +624,7 @@ function createSky({ canvas, keys, tip, on }) {
       };
       const meets = (box, other) => box[0] < other[2] && box[2] > other[0] && box[1] < other[3] && box[3] > other[1];
       const covers = (box) => bodies.some((other) => other.group !== group && meets(box, other.box));
-      let text = lit || middle ? group.name : shorten(group.name, 24);
+      let text = lit ? group.name : shorten(group.name, 24);
       let box = boxOf(text);
       if (!lit && covers(box)) box = boxOf((text = shorten(group.name, 14)));
       group.named = lit || !(taken.some((other) => meets(box, other)) || (group.points.length <= 40 && covers(box)));
@@ -683,7 +658,8 @@ function createSky({ canvas, keys, tip, on }) {
     for (const group of groups) {
       const distance = Math.hypot(group.sx - x, group.sy - y);
       const onName = Math.abs(group.sx - x) < (group.nameWidth || 60) / 2 && group.named && Math.abs(y - group.nameY) < 11;
-      if ((distance < group.r * group.scale + 8 || onName) && distance < nearest) { nearest = distance; best = group; }
+      const onRows = Math.abs(group.sx - x) < group.r * group.scale + 6 && Math.abs(group.sy - y) < group.low * group.scale + 6;
+      if ((onRows || onName) && distance < nearest) { nearest = distance; best = group; }
     }
     return best;
   }
