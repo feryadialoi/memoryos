@@ -14,18 +14,18 @@
   /* Neutral on both pages, one accent. The sky takes the same values from LOOKS in sky.js. */
   --ds-accent: light-dark(#3e5aa8, #5f7ac0);
   --ds-accent-text: light-dark(#3a5296, #adbfec);
-  --ds-solid: light-dark(#222226, #ececef);
+  --ds-solid: light-dark(#2f4374, #ececef);
   --ds-solid-fg: light-dark(#ffffff, #17171a);
-  --ds-bg: light-dark(#fafafa, #0c0c0e);
+  --ds-bg: light-dark(#f7f8fa, #0c0c0e);
   --ds-panel: light-dark(#ffffff, #141416);
-  --ds-card: light-dark(#f4f4f5, #1a1a1d);
-  --ds-raised: light-dark(#ebebed, #232327);
-  --ds-raised-hover: light-dark(#dfdfe3, #303035);
-  --ds-line: light-dark(rgb(20 20 28 / 0.1), rgb(255 255 255 / 0.09));
-  --ds-line-strong: light-dark(rgb(20 20 28 / 0.2), rgb(255 255 255 / 0.18));
-  --ds-fg: light-dark(#19191c, #f1f1f3);
-  --ds-muted: light-dark(#4b4b53, #bdbdc5);
-  --ds-subtle: light-dark(#62626b, #9c9ca6);
+  --ds-card: light-dark(#f2f4f8, #1a1a1d);
+  --ds-raised: light-dark(#e8ebf2, #232327);
+  --ds-raised-hover: light-dark(#dbe0ea, #303035);
+  --ds-line: light-dark(rgb(36 52 96 / 0.11), rgb(255 255 255 / 0.09));
+  --ds-line-strong: light-dark(rgb(36 52 96 / 0.22), rgb(255 255 255 / 0.18));
+  --ds-fg: light-dark(#1c2333, #f1f1f3);
+  --ds-muted: light-dark(#465066, #bdbdc5);
+  --ds-subtle: light-dark(#5d6679, #9c9ca6);
 }
 [hidden] { display: none !important; }
 .ds-btn-primary { background: var(--ds-solid); color: var(--ds-solid-fg); }
