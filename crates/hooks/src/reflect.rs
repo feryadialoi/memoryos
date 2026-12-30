@@ -55,8 +55,9 @@ const CLAUDE_TOOLS: [&str; 7] = [
 
 /// Environment the nightly job keeps from the shell that installed it. Never a key: the job reads
 /// the stored credentials, as every other command does.
-const KEPT_VARIABLES: [&str; 5] = [
+const KEPT_VARIABLES: [&str; 6] = [
     "PATH",
+    "AGENTOS_USER_CONFIG",
     "MEMORYOS_URL",
     "MEMORYOS_HOOK_SCOPES",
     "XDG_CONFIG_HOME",
@@ -119,7 +120,7 @@ pub fn run(args: &ReflectArgs) -> Result<(), String> {
         None if args.run => {
             let scopes = scopes_or_default(&args.scopes, env, &cwd)?;
             let fetch = || fetch_batches(env, &scopes, args.limit);
-            run_rounds(fetch, |prompt| run_host(args.agent, prompt))?
+            run_rounds(fetch, |prompt| run_host(args.agent, prompt, env))?
         }
         None => {
             let scopes = scopes_or_default(&args.scopes, env, &cwd)?;
@@ -360,15 +361,37 @@ fn host_command(agent: Agent, prompt: &str) -> (&'static str, Vec<String>) {
                 AGY_ALLOW.to_owned(),
             ],
         ),
+        // Runs in the folder of [`agentos_workspace`], whose configuration allows the tools.
+        Agent::Agentos => ("agentos", vec!["run".to_owned(), prompt.to_owned()]),
     }
+}
+
+/// `agentos run` denies what nobody can answer, and takes no permissions as arguments except
+/// `--auto-approve`, which would allow every tool. So it gets a workspace of its own, whose
+/// `agentos.jsonc` allows only the insight tools. AgentOS refuses to start when the user's own file
+/// has other `permissions`, and says so.
+fn agentos_workspace(env: Env<'_>) -> Result<PathBuf, String> {
+    let dir = config::state_home(env)?.join("reflect-agentos");
+    let tools: serde_json::Map<String, serde_json::Value> = CLAUDE_TOOLS
+        .iter()
+        .filter_map(|tool| tool.strip_prefix("mcp__memoryos__"))
+        .map(|tool| (format!("memoryos.{tool}"), json!("allow")))
+        .collect();
+    let config = json!({"permissions": {"mcp": {"tools": tools}}}).to_string();
+    write_atomic(&dir.join("agentos.jsonc"), config.as_bytes(), None)?;
+    Ok(dir)
 }
 
 const CODEX_APPROVE: &str = r#"mcp_servers.memoryos.default_tools_approval_mode="approve""#;
 const AGY_ALLOW: &str = r#"{"permissions":{"allow":["mcp(memoryos/*)"]}}"#;
 
-fn run_host(agent: Agent, prompt: &str) -> Result<(), String> {
+fn run_host(agent: Agent, prompt: &str, env: Env<'_>) -> Result<(), String> {
     let (program, args) = host_command(agent, prompt);
-    let status = Command::new(program)
+    let mut command = Command::new(program);
+    if agent == Agent::Agentos {
+        command.current_dir(agentos_workspace(env)?);
+    }
+    let status = command
         .args(&args)
         .stdin(Stdio::null())
         .status()
@@ -1021,6 +1044,25 @@ mod tests {
         let settings: serde_json::Value =
             serde_json::from_str(args.last().expect("settings")).expect("json");
         assert_eq!(settings["permissions"]["allow"][0], "mcp(memoryos/*)");
+        assert_eq!(
+            host_command(Agent::Agentos, "PROMPT"),
+            ("agentos", vec!["run".to_owned(), "PROMPT".to_owned()])
+        );
+    }
+
+    #[test]
+    fn agentos_reflects_in_a_workspace_that_allows_only_the_insight_tools() {
+        let home = tempfile::tempdir().expect("dir");
+        let env = home_env(home.path(), &[]);
+        let dir = agentos_workspace(&env).expect("workspace");
+        let text = fs::read_to_string(dir.join("agentos.jsonc")).expect("read");
+        let config: serde_json::Value = serde_json::from_str(&text).expect("json");
+        let tools = config["permissions"]["mcp"]["tools"]
+            .as_object()
+            .expect("tools");
+        assert_eq!(tools.len(), CLAUDE_TOOLS.len());
+        assert_eq!(tools["memoryos.insight_write"], "allow");
+        assert!(config["permissions"].get("default").is_none());
     }
 
     // ---- schedule -------------------------------------------------------------------------------

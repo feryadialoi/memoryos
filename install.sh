@@ -8,7 +8,7 @@
 # reranker, two keys, and Claude Code's hooks and MCP in ~/.claude.
 #
 # MEMORYOS_BIN_DIR           where to put the program (default ~/.local/bin)
-# MEMORYOS_AGENT             claude-code (default), opencode, pi, codex or agy
+# MEMORYOS_AGENT             claude-code (default), opencode, pi, codex, agy or agentos
 # MEMORYOS_LOGIN             a server to sign in to, such as https://memoryos.feryadi.dev. This
 #                            machine then runs no server and no models of its own.
 # MEMORYOS_VERSION           a release tag such as v0.1.3 (default: the latest)

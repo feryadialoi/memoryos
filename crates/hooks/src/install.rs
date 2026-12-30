@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
+use jsonc_parser::cst::{CstObject, CstRootNode};
+use jsonc_parser::ParseOptions;
 use serde_json::{json, Value};
 
 use crate::config::{self, process_env, Env};
@@ -129,6 +131,34 @@ const CODEX_TRUST_NOTE: &str = "Codex runs new hooks only once you trust them: o
 /// PreInvocation, before each model call, stands in for the prompt hook (`--agent agy` runs it once
 /// per user input), and Stop also captures.
 const AGY_GROUP: &str = r#"{"SessionStart":[{"type":"command","command":"memoryos hook session-start --agent agy"}],"PreInvocation":[{"type":"command","command":"memoryos hook prompt --agent agy"}],"Stop":[{"type":"command","command":"memoryos hook stop --agent agy"}]}"#;
+
+/// An AgentOS extension, a file of its own in `extensions` beside the user's `agentos.jsonc`
+/// (AgentOS 0.1.48, `docs/guides/configuration.md`). It brings the MCP server and recalls for each
+/// message, so AgentOS gets no prompt hook. `trustReadOnly` lets it call the tools the server marks
+/// as read-only without a question; a save still follows the user's permissions.
+const AGENTOS_EXTENSION: &str = r#"{
+  "name": "memoryos",
+  "mcpServers": { "memoryos": { "command": "memoryos", "args": ["mcp"], "trustReadOnly": true } },
+  "on": { "message": { "tool": "memoryos.recall", "input": { "query": "${message}", "limit": 5 }, "timeoutSeconds": 5 } }
+}
+"#;
+
+/// AgentOS 0.1.48 reads Claude Code's hook format from the user's `agentos.jsonc`. It has no
+/// PreCompact, and its SessionEnd names no transcript, so there is nothing for capture to read.
+const AGENTOS_HOOKS: [Hook; 2] = [
+    Hook {
+        event: SESSION_START_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: SESSION_START_COMMAND,
+    },
+    Hook {
+        event: STOP_EVENT,
+        matcher: None,
+        matchers: &[],
+        command: STOP_COMMAND,
+    },
+];
 
 /// The default export OpenCode 2.2.5 requires: an id and a setup function. A plain object needs no
 /// import, so nothing has to be installed next to the file. Each handler runs the same
@@ -272,6 +302,7 @@ pub enum Agent {
     Pi,
     Codex,
     Agy,
+    Agentos,
 }
 
 pub fn run_install(args: &InstallArgs) -> Result<(), String> {
@@ -350,6 +381,7 @@ fn plan(
         Agent::Pi => plan_pi(op, global, project),
         Agent::Codex => plan_codex(op, global, project, env),
         Agent::Agy => plan_agy(op, global, project, env),
+        Agent::Agentos => plan_agentos(op, global, env),
     }
 }
 
@@ -478,6 +510,30 @@ fn plan_agy(op: &Op, global: bool, project: &Path, env: Env<'_>) -> Result<Vec<F
         Op::Uninstall => uninstall_server(existing, "mcpServers", is_agy_entry),
     })?;
     Ok(vec![plan_hooks, plan_mcp])
+}
+
+/// Global only: AgentOS takes extensions and hooks from the user's folder and never from a project.
+fn plan_agentos(op: &Op, global: bool, env: Env<'_>) -> Result<Vec<FilePlan>, String> {
+    if !global {
+        return Err(
+            "AgentOS reads extensions and hooks only from the user's own folder, for every \
+             project. Run this with --global."
+                .to_owned(),
+        );
+    }
+    let config_file = config::agentos_config_file(env)?;
+    let extension = config_file
+        .with_file_name("extensions")
+        .join("memoryos.jsonc");
+    let plan_extension = plan_file(&extension, |existing| match op {
+        Op::Install => install_agentos_extension(existing),
+        Op::Uninstall => uninstall_agentos_extension(existing),
+    })?;
+    let plan_config = plan_file(&config_file, |existing| match op {
+        Op::Install => install_agentos_hooks(existing),
+        Op::Uninstall => uninstall_agentos_hooks(existing),
+    })?;
+    Ok(vec![plan_extension, plan_config])
 }
 
 fn existing_has_comments(path: &Path) -> bool {
@@ -1151,6 +1207,177 @@ fn uninstall_agy_hooks(existing: Option<&str>) -> Result<Outcome, String> {
     root.remove_key(SERVER_NAME);
     let notes = vec![format!("removed the {SERVER_NAME} hook group")];
     Ok(finish(&root, true, true, notes))
+}
+
+// ---- AgentOS -----------------------------------------------------------------------------------
+
+fn is_agentos_extension(text: &str) -> bool {
+    load_jsonc(text).is_ok_and(|root| root.to_serde_value() == Some(parsed(AGENTOS_EXTENSION)))
+}
+
+fn install_agentos_extension(existing: Option<&str>) -> Result<Outcome, String> {
+    let note = match existing {
+        None => {
+            return Ok(Outcome {
+                after: After::Write(AGENTOS_EXTENSION.to_owned()),
+                notes: vec!["added the MemoryOS extension".to_owned()],
+            })
+        }
+        Some(text) if is_agentos_extension(text) => "extension already present",
+        Some(_) => {
+            "left this file as it is, because it differs from the extension. Remove it to replace it"
+        }
+    };
+    Ok(Outcome {
+        after: After::Unchanged,
+        notes: vec![note.to_owned()],
+    })
+}
+
+fn uninstall_agentos_extension(existing: Option<&str>) -> Result<Outcome, String> {
+    Ok(match existing {
+        None => unchanged(),
+        Some(text) if is_agentos_extension(text) => Outcome {
+            after: After::Remove,
+            notes: vec!["removed the MemoryOS extension".to_owned()],
+        },
+        Some(_) => Outcome {
+            after: After::Unchanged,
+            notes: vec!["left this file, because install did not write it".to_owned()],
+        },
+    })
+}
+
+/// A tree that keeps comments, spacing and trailing commas: people write comments in this file.
+fn load_jsonc(text: &str) -> Result<CstRootNode, String> {
+    CstRootNode::parse(text, &ParseOptions::default()).map_err(|e| format!("not valid JSONC ({e})"))
+}
+
+fn install_agentos_hooks(existing: Option<&str>) -> Result<Outcome, String> {
+    let root = load_jsonc(existing.unwrap_or("{}\n"))?;
+    let hooks = root
+        .object_value_or_create()
+        .ok_or("the top level is not a JSON object")?
+        .object_value_or_create("hooks")
+        .ok_or("\"hooks\" is not an object")?;
+    let mut notes = Vec::new();
+    let mut added = false;
+    for Hook { event, command, .. } in &AGENTOS_HOOKS {
+        let groups = hooks
+            .array_value_or_create(event)
+            .ok_or_else(|| format!("\"{event}\" is not an array"))?;
+        let present = groups
+            .elements()
+            .iter()
+            .filter_map(|group| group.to_serde_value())
+            .filter_map(|group| group["hooks"].as_array().cloned())
+            .flatten()
+            .any(|handler| handler["command"] == *command);
+        if present {
+            notes.push(format!("{event} hook already present"));
+            continue;
+        }
+        groups.append(jsonc_parser::json!({
+            "hooks": [{ "type": "command", "command": *command }]
+        }));
+        notes.push(format!("added {event} hook"));
+        added = true;
+    }
+    Ok(Outcome {
+        after: if added {
+            After::Write(root.to_string())
+        } else {
+            After::Unchanged
+        },
+        notes,
+    })
+}
+
+/// Like [`remove_hook`]: only the handler `install` writes goes, and one the user changed is
+/// reported.
+fn uninstall_agentos_hooks(existing: Option<&str>) -> Result<Outcome, String> {
+    let Some(text) = existing else {
+        return Ok(unchanged());
+    };
+    let root = load_jsonc(text)?;
+    let Some(hooks) = root
+        .object_value()
+        .and_then(|all| all.object_value("hooks"))
+    else {
+        return Ok(unchanged());
+    };
+    let mut notes = Vec::new();
+    let mut changed = false;
+    for hook in &AGENTOS_HOOKS {
+        changed |= remove_agentos_hook(&hooks, hook, &mut notes);
+    }
+    if !changed {
+        return Ok(Outcome {
+            after: After::Unchanged,
+            notes,
+        });
+    }
+    if hooks.properties().is_empty() {
+        if let Some(entry) = root.object_value().and_then(|all| all.get("hooks")) {
+            entry.remove();
+        }
+    }
+    let text = root.to_string();
+    let empty = text.split_whitespace().collect::<String>() == "{}";
+    Ok(Outcome {
+        after: if empty {
+            After::Remove
+        } else {
+            After::Write(text)
+        },
+        notes,
+    })
+}
+
+fn remove_agentos_hook(hooks: &CstObject, hook: &Hook, notes: &mut Vec<String>) -> bool {
+    let Hook { event, command, .. } = hook;
+    let Some(groups) = hooks.array_value(event) else {
+        return false;
+    };
+    let ours = json!({"type": "command", "command": command});
+    let mut removed = false;
+    let mut left = false;
+    for group in groups.elements() {
+        let Some(fields) = group.as_object() else {
+            continue;
+        };
+        let Some(handlers) = fields.array_value("hooks") else {
+            continue;
+        };
+        let mut shrunk = false;
+        for handler in handlers.elements() {
+            let value = handler.to_serde_value().unwrap_or_default();
+            if value == ours && fields.get("matcher").is_none() {
+                handler.remove();
+                shrunk = true;
+            } else {
+                left |= value["command"] == *command;
+            }
+        }
+        if shrunk && handlers.elements().is_empty() && fields.properties().len() == 1 {
+            group.remove();
+        }
+        removed |= shrunk;
+    }
+    if removed {
+        notes.push(format!("removed {event} hook"));
+        if groups.elements().is_empty() {
+            if let Some(entry) = hooks.get(event) {
+                entry.remove();
+            }
+        }
+    }
+    if left {
+        notes.push(format!(
+            "left a {event} hook running \"{command}\" that differs from what install adds"
+        ));
+    }
+    removed
 }
 
 // ---- Pi ----------------------------------------------------------------------------------------
@@ -1936,6 +2163,136 @@ mod tests {
             assert!(["SessionStart", "PreInvocation", "Stop"].contains(&event.as_str()));
             let command = handlers[0]["command"].as_str().expect("command");
             assert!(command.starts_with("memoryos hook ") && command.ends_with(" --agent agy"));
+        }
+    }
+
+    // ---- AgentOS ----
+
+    fn agentos_tree(sandbox: &Sandbox) -> Vec<(String, String)> {
+        tree(&sandbox.home)
+            .into_iter()
+            .filter(|(name, _)| !name.contains(".bak"))
+            .collect()
+    }
+
+    #[test]
+    fn agentos_gets_an_extension_and_hooks_and_loses_them_again() {
+        let sandbox = Sandbox::new();
+        let install_it = || sandbox.run(&install(), Agent::Agentos, true, false);
+        install_it().expect("install");
+        let written = agentos_tree(&sandbox);
+        let names: Vec<_> = written.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                ".config/agentos/agentos.jsonc",
+                ".config/agentos/extensions/memoryos.jsonc"
+            ]
+        );
+        assert_eq!(
+            value(&written[0].1),
+            json!({"hooks": {
+                "SessionStart": [{"hooks": [{"type": "command", "command": "memoryos hook session-start"}]}],
+                "Stop": [stop_group()],
+            }})
+        );
+        assert_eq!(
+            value(&written[1].1)["on"]["message"]["tool"],
+            "memoryos.recall"
+        );
+        let again = install_it().expect("again");
+        assert_eq!(again.matches("unchanged").count(), 2, "{again}");
+        assert_eq!(agentos_tree(&sandbox), written);
+
+        sandbox
+            .run(&Op::Uninstall, Agent::Agentos, true, false)
+            .expect("uninstall");
+        assert!(agentos_tree(&sandbox).is_empty());
+    }
+
+    #[test]
+    fn agentos_is_global_only() {
+        let sandbox = Sandbox::new();
+        for op in [install(), Op::Uninstall] {
+            let error = sandbox
+                .run(&op, Agent::Agentos, false, false)
+                .expect_err("project");
+            assert!(error.contains("--global"), "{error}");
+        }
+        assert!(tree(&sandbox.project).is_empty());
+    }
+
+    #[test]
+    fn agentos_comments_and_other_hooks_survive_install_and_uninstall() {
+        for shape in [
+            "{\n  \"model\": \"x/y\", // mine\n  /* and this */\n  \"user\": { \"nickname\": \"a\" }\n}\n",
+            "{\n  \"model\": \"x/y\", // a trailing comma\n}\n",
+            "{\n  // my hooks\n  \"hooks\": {\n    \"Stop\": [\n      { \"hooks\": [{ \"type\": \"command\", \"command\": \"foreign\" }] } // keep\n    ]\n  }\n}\n",
+        ] {
+            let text = written(install_agentos_hooks(Some(shape)).expect("install"));
+            for line in shape.lines().filter(|line| line.contains("//") || line.contains("/*")) {
+                let comment = &line[line.find('/').expect("comment")..];
+                assert!(text.contains(comment), "{comment} is not in {text}");
+            }
+            assert!(text.contains(STOP_COMMAND) && text.contains(SESSION_START_COMMAND));
+            assert_eq!(text.contains("foreign"), shape.contains("foreign"));
+            load_jsonc(&text).expect("still valid");
+            let back = written(uninstall_agentos_hooks(Some(&text)).expect("uninstall"));
+            let read = |text: &str| load_jsonc(text).expect("valid").to_serde_value();
+            assert_eq!(read(&back), read(shape), "{back}");
+            assert!(back.contains("//"), "{back}");
+        }
+    }
+
+    #[test]
+    fn agentos_files_the_user_changed_are_left() {
+        let mine = AGENTOS_EXTENSION.replace("\"limit\": 5", "\"limit\": 9");
+        for outcome in [
+            install_agentos_extension(Some(&mine)),
+            uninstall_agentos_extension(Some(&mine)),
+        ] {
+            assert_eq!(outcome.expect("ok").after, After::Unchanged);
+        }
+        // The same content in another layout is still ours.
+        let compact = format!("// by hand\n{}", parsed(AGENTOS_EXTENSION));
+        assert_eq!(
+            uninstall_agentos_extension(Some(&compact))
+                .expect("ok")
+                .after,
+            After::Remove
+        );
+
+        let hook = json!({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": STOP_COMMAND, "timeout": 5},
+        ]}]}})
+        .to_string();
+        let outcome = uninstall_agentos_hooks(Some(&hook)).expect("ok");
+        assert_eq!(outcome.after, After::Unchanged);
+        assert!(outcome.notes[0].contains("left a Stop hook"));
+        let merged = written(install_agentos_hooks(Some(&hook)).expect("ok"));
+        assert_eq!(
+            value(&merged)["hooks"]["Stop"].as_array().map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn an_agentos_config_that_cannot_be_merged_writes_nothing() {
+        for shape in [
+            "{ not json",
+            "[]",
+            r#"{"hooks": []}"#,
+            r#"{"hooks": {"Stop": {}}}"#,
+        ] {
+            let sandbox = Sandbox::new();
+            let file = sandbox.home.join(".config/agentos/agentos.jsonc");
+            fs::create_dir_all(file.parent().expect("parent")).expect("mkdir");
+            fs::write(&file, shape).expect("seed");
+            let error = sandbox
+                .run(&install(), Agent::Agentos, true, false)
+                .expect_err("stop");
+            assert!(error.contains("Nothing was written"), "{error}");
+            assert_eq!(agentos_tree(&sandbox).len(), 1);
         }
     }
 

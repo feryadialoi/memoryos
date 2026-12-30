@@ -416,6 +416,7 @@ mod tests {
         assert!(parse(&["hook", "install", "--agent", "pi"]).is_ok());
         assert!(parse(&["hook", "install", "--agent", "codex", "--global"]).is_ok());
         assert!(parse(&["hook", "install", "--agent", "agy"]).is_ok());
+        assert!(parse(&["hook", "install", "--agent", "agentos", "--global"]).is_ok());
         assert!(parse(&["hook", "install", "--agent", "other"]).is_err());
     }
 

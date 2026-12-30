@@ -27,7 +27,7 @@ Normal install, with Docker running:
 ```bash
 cargo install --path crates/server
 cd your-project
-memoryos setup --agent claude-code   # or: opencode, pi
+memoryos setup --agent claude-code   # or: opencode, pi, codex, agy, agentos (with --global)
 ```
 
 `setup` keeps its Compose file, `.env`, database and `credentials.json` (mode 0600) in
