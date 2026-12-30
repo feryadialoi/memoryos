@@ -240,6 +240,18 @@ pub fn agy_config_dir(env: Env<'_>) -> Result<PathBuf, String> {
     Ok(home(env)?.join(".gemini").join("config"))
 }
 
+/// The configuration file of AgentOS for every project: the one `AGENTOS_USER_CONFIG` names, or
+/// `~/.config/agentos/agentos.jsonc`. AgentOS does not follow `XDG_CONFIG_HOME`.
+pub fn agentos_config_file(env: Env<'_>) -> Result<PathBuf, String> {
+    match env("AGENTOS_USER_CONFIG").map(PathBuf::from) {
+        Some(path) if path.is_absolute() => Ok(path),
+        _ => Ok(home(env)?
+            .join(".config")
+            .join("agentos")
+            .join("agentos.jsonc")),
+    }
+}
+
 /// Where systemd looks for the user's own units.
 pub fn systemd_user_dir(env: Env<'_>) -> Result<PathBuf, String> {
     Ok(config_home(env)?.join("systemd").join("user"))
@@ -436,6 +448,26 @@ mod tests {
         assert_eq!(
             codex_home(&with(&[("HOME", "/h"), ("CODEX_HOME", "rel")])).expect("dir"),
             PathBuf::from("/h/.codex")
+        );
+    }
+
+    #[test]
+    fn agentos_config_follows_its_own_variable_and_not_xdg() {
+        let default = PathBuf::from("/h/.config/agentos/agentos.jsonc");
+        for extra in [
+            ("XDG_CONFIG_HOME", "/c"),
+            ("AGENTOS_USER_CONFIG", ""),
+            ("AGENTOS_USER_CONFIG", "rel.jsonc"),
+        ] {
+            assert_eq!(
+                agentos_config_file(&with(&[("HOME", "/h"), extra])).expect("file"),
+                default
+            );
+        }
+        let chosen = [("HOME", "/h"), ("AGENTOS_USER_CONFIG", "/c/mine.jsonc")];
+        assert_eq!(
+            agentos_config_file(&with(&chosen)).expect("file"),
+            PathBuf::from("/c/mine.jsonc")
         );
     }
 

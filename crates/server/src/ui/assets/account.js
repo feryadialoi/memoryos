@@ -93,7 +93,7 @@ function connectSteps() {
     copyable(`curl -fsSL https://raw.githubusercontent.com/feryadialoi/memoryos/main/install.sh | MEMORYOS_LOGIN=${location.origin} bash`),
     h("p", {}, "If MemoryOS is already installed there, this is enough:"),
     copyable(`memoryos login ${location.origin}`),
-    h("p", { class: "help" }, "For another agent, add --agent codex, opencode, pi or agy to that command."));
+    h("p", { class: "help" }, "For another agent, add --agent codex, opencode, pi, agy or agentos to that command."));
 }
 
 // "Chrome on macOS" from a user agent, or its start when neither is known.

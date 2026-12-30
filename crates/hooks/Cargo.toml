@@ -17,6 +17,7 @@ base64 = "0.22"
 chrono.workspace = true
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
+jsonc-parser = { version = "0.35", features = ["cst", "serde_json"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde.workspace = true

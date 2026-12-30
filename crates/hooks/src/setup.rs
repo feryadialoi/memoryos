@@ -975,7 +975,13 @@ const POSTGRES_KEPT: &str =
     "The Postgres database in DATABASE_URL is not touched: setup did not create it.";
 
 /// The agents `setup --global` can configure. Pi has no global configuration from `setup`.
-const GLOBAL_AGENTS: [Agent; 4] = [Agent::ClaudeCode, Agent::Opencode, Agent::Codex, Agent::Agy];
+const GLOBAL_AGENTS: [Agent; 5] = [
+    Agent::ClaudeCode,
+    Agent::Opencode,
+    Agent::Codex,
+    Agent::Agy,
+    Agent::Agentos,
+];
 
 fn uninstall(
     env: Env<'_>,
@@ -989,6 +995,7 @@ fn uninstall(
     let agents = match agent {
         Some(agent) => vec![agent],
         None if global => GLOBAL_AGENTS.to_vec(),
+        // AgentOS is only ever set up globally.
         None => vec![
             Agent::ClaudeCode,
             Agent::Opencode,

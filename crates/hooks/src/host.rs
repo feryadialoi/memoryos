@@ -1,5 +1,5 @@
-//! What differs between the agents that run `memoryos hook`. Claude Code, Codex, OpenCode's plugin
-//! and Pi send Claude Code's stdin JSON and read its output, so for them nothing here changes the
+//! What differs between the agents that run `memoryos hook`. Claude Code, Codex, OpenCode's plugin,
+//! Pi and AgentOS send Claude Code's stdin JSON and read its output, so for them nothing here changes the
 //! text. agy (Antigravity CLI) sends camelCase fields and reads JSON only, so its input is rewritten
 //! into Claude Code's form before the hook runs and its output after, and the hook logic in
 //! [`crate::hook`] stays the same for every agent.
@@ -34,7 +34,7 @@ pub(crate) fn transcript(agent: Agent) -> Transcript {
     match agent {
         Agent::Codex => Transcript::Codex,
         Agent::Agy => Transcript::Agy,
-        Agent::ClaudeCode | Agent::Opencode | Agent::Pi => Transcript::Claude,
+        Agent::ClaudeCode | Agent::Opencode | Agent::Pi | Agent::Agentos => Transcript::Claude,
     }
 }
 
@@ -175,7 +175,13 @@ mod tests {
     fn other_agents_pass_through_unchanged() {
         let dir = tempfile::tempdir().expect("dir");
         let env = env_at(dir.path());
-        for agent in [Agent::ClaudeCode, Agent::Codex, Agent::Opencode, Agent::Pi] {
+        for agent in [
+            Agent::ClaudeCode,
+            Agent::Codex,
+            Agent::Opencode,
+            Agent::Pi,
+            Agent::Agentos,
+        ] {
             let raw = r#"{"session_id":"s","prompt":"hi"}"#;
             assert_eq!(
                 input(agent, Event::Prompt, raw, &env).expect("ok"),

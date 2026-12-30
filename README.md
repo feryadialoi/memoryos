@@ -55,7 +55,7 @@ Code's hooks and MCP. In a terminal it asks once which [reranker](#-reranker) to
 default, `bge-reranker-base`. The first start downloads about 760 MB of models. After a reboot, the
 `memoryos mcp` that Claude Code launches starts the server again. See your memory at
 <http://localhost:6366>, with [nothing to sign in to](#on-one-computer-without-a-login).
-`MEMORYOS_AGENT=opencode`, `pi`, `codex` or `agy` connects another agent, and
+`MEMORYOS_AGENT=opencode`, `pi`, `codex`, `agy` or `agentos` connects another agent, and
 `MEMORYOS_INSTALL_RERANKER=<model or off>` picks the reranker without asking.
 
 | | |
@@ -83,7 +83,7 @@ model decides what to remember, and embeddings run locally in the container.
 ```bash
 cargo install --path crates/server
 cd your-project
-memoryos setup --agent claude-code   # or: opencode, pi, codex, agy
+memoryos setup --agent claude-code   # or: opencode, pi, codex, agy, agentos (with --global)
 ```
 
 The first run builds the image, which takes several minutes, and downloads a 481 MB embedding model,
@@ -707,13 +707,35 @@ JSON from hooks, so `--agent agy` rewrites the hook's input and output:
 </details>
 
 <details>
+<summary><b>AgentOS setup</b></summary>
+
+`memoryos setup --agent agentos --global` writes `~/.config/agentos/extensions/memoryos.jsonc` and adds
+two hooks to `~/.config/agentos/agentos.jsonc`, where your comments stay. With `AGENTOS_USER_CONFIG`
+set, it uses that file and the `extensions` folder beside it. AgentOS takes neither from a project, so
+there is no project setup.
+
+| Moment | What runs |
+|---|---|
+| A session opens | `memoryos hook session-start` |
+| You send a message | The extension calls `recall`, shown as a row in the chat |
+| A turn ends | `memoryos hook stop`, with the save reminder every `MEMORYOS_HOOK_STOP_EVERY` turns |
+
+AgentOS gives hooks no transcript and has no pre-compact event, so prompts of a session that saved
+nothing are not kept for the next one. `agentos serve` runs no hooks and loads no extensions.
+`memoryos reflect --run --agent agentos` runs in a workspace of its own that allows only the insight
+tools and `recall`. AgentOS refuses to start there when your own file has a `permissions` section, since
+the two differ.
+
+</details>
+
+<details>
 <summary><b>Agent configuration only</b></summary>
 
 For a server you already run. Set `MEMORYOS_URL` and `MEMORYOS_API_KEY`, which override the stored
 credentials for every command:
 
 ```bash
-memoryos hook install --agent claude-code   # or: opencode, pi, codex, agy
+memoryos hook install --agent claude-code   # or: opencode, pi, codex, agy, agentos (with --global)
 memoryos hook uninstall --agent claude-code
 ```
 
@@ -727,6 +749,7 @@ The `memoryos hook` commands never fail the host: on an error they log to stderr
 | Pi 1.4.0 | `pi mcp list` connects through `memoryos mcp` with 6 tools, in a trusted project |
 | Codex 0.172.0 | In a trusted project, a `codex exec` turn saw the session-start memories, Stop counted the turn, and SessionEnd kept the typed prompt from the rollout. `codex exec` with the reflect job's approval override called `recall` without asking |
 | agy 1.5.18 | A `agy -p` turn saw the session-start memories, the workspace MCP server loaded all its tools, and the save reminder continued the turn once and then let it stop. `agy -p` with the reflect job's `--settings` called `recall` without asking |
+| AgentOS 0.1.48 | An `agentos run` turn saw the session-start memories, the extension called `recall` for the message, and the save reminder continued the turn once and then let it stop. In the reflect job's workspace an insight tool ran without asking, and outside it the same call was denied |
 | Claude Code | Not run. Only the written files and the proxy are tested |
 | Claude Agent SDK 0.3.337 (TypeScript) | A `query()` with `settingSources: ["project"]` ran SessionStart, UserPromptSubmit and Stop, the model saw the session-start memories, MCP connected and `recall` answered, and SessionEnd kept the typed prompt. With `settingSources: []` none of them ran |
 
